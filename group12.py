@@ -7,7 +7,11 @@
 from mable.cargo_bidding import TradingCompany
 
 
-class Companyn(TradingCompany):
+class Company12(TradingCompany):
+    def __init__(self, name, vessels, cargoes):
+        #intialising the parent TradingCompany class
+        super () .__init__(fleet, name)
+
 
     # ==============================================
     # DEVELOPER 1 — VESSEL SCHEDULING
@@ -92,13 +96,29 @@ class Companyn(TradingCompany):
     # DEVELOPER 4 — MABLE INTEGRATION
     # ==============================================
 
+    def __init__(self, fleet, name):
+        super().__init__(fleet, name)
+        self.future_trades = []
+        self.next_auction_time = None
+        self.future_opportunity_scores = {}
+        self.auction_history = []
+
     def pre_inform(self, trades, time):
         """
         Receive advance notice of future auctions.
 
         Integrate future-planning functionality.
         """
-        raise NotImplementedError
+        # Store the next month's trades and auction time in agent memory
+        self.future_trades = trades
+        self.next_auction_time = time
+
+        # Import from evaluate_future_trades the scores of future ports. 
+        try: 
+            self.future_opportunity_scores = self.evaluate_future_trades(trades)
+        except NotImplementedError: 
+            # safe fallback if the code in methods optimise_routes and evaluate_future_trades is not complete. 
+            self.future_opportunity_scores = {}
 
     def inform(self, trades, *args, **kwargs):
         """
@@ -112,14 +132,75 @@ class Companyn(TradingCompany):
 
         Return the bids expected by MABLE.
         """
-        raise NotImplementedError
+        bids = [] 
+        
+        # Get all feasible vessel schedules for the auction trades. 
+        try: 
+            feasible_schedules = self.find_feasible_schedules(trades)
+        except NotImplementedError: 
+            feasible_schedules = {}
 
-    def receive(self, contracts, auction_ledger=None,
-                *args, **kwargs):
+        # Looping through each trade up for auction
+        for trade in trades: 
+            try: 
+                # pick the best vessel for this trade from select_best_vessel
+                best_vessel = self.select_best_vessel(trade)
+                if best_vessel is None: 
+                    continue
+
+                # Estimating the fuel and operating cost for that vessel
+                estimated_cost = self.estimate_transport_cost(trade, best_vessel)
+                
+                # calculate the final auction bid price 
+                bid_amount = self.calculate_bid(trade, estimated_cost)
+
+                # Create MABLE's to the Bid Object
+                if bid_amount is not None and bid_amount >= 0:
+                    bids.append(Bid(amount=bid_amount, trade=trade))
+            except NotImplementedError: 
+                 continue 
+
+        return bids
+
+    def receive(self, contracts, auction_ledger=None, *args, **kwargs):
         """
         Process won contracts.
 
         Coordinate verified vessel schedules
         and update the agent's commitments.
         """
-        raise NotImplementedError
+        # saving auction outcomes so openent bids can be analysed later. 
+        if auction_ledger is not None: 
+            self.auction_history.append(auction_ledger)
+        
+        # extracting the trade objects from the won contracts. 
+        won_trades = [contract.trade for contract in contracts]
+        if not won_trades: 
+            return
+        
+        # assinging the each won trade to a valid vessel schedule
+        proposed_schedules = {}
+        for trade in won_trades: 
+            is_assigned = False
+
+            for vessel in self._fleet: 
+                # checking if this vessel was already updated in this loop 
+                current_schedule = proposed_schedules.get(vessel, vessel.schedule)
+                new_schedule = current_schedule.copy()
+
+                # Adding the won trade to the schedule and verify the time windows and the capacity. 
+                new_schedule.add_transportation(trade)
+                if new_schedule.verify_schedule(): 
+                    proposed_schedules[vessel] = new_schedule
+                    is_assigned = True 
+                    break 
+
+        # Passing the proposed schedule to the route optimiser 
+        try: 
+            final_schedules = self.optimise_routes(proposed_schedules)
+        except NotImplementedError:
+            final_schedules = proposed_schedules
+
+        # Commit the verified schedules into MABLE
+        if final_schedules: 
+            rejected_trades = self.apply_schedules(final_schedules)
