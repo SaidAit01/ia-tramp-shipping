@@ -18,22 +18,60 @@ class Company12(TradingCompany):
     # ==============================================
 
     def find_feasible_schedules(self, trades):
+        """ this function recieve all the availbale tradeds and then: 
+        1. loop over our fleet of vessels.
+        2. check the current vessel schedule and take a copy of it.
+        3. add the new trade to the copied schedule and try to verify the coming trade with current vessel schedule. 
+        4. if works? add the vessel to the list of available vessels for that trade.
+        5. return a dictionary of all trades and their available vessels.
         """
-        Find vessels capable of transporting cargoes.
+        feasible_trades = {}
 
-        Responsibilities:
-        - Check ship capacity.
-        - Check pickup and delivery deadlines.
-        - Consider existing commitments.
-        - Find valid pickup/drop-off orders.
-        """
-        raise NotImplementedError
+        for current_trade in trades:
+            available_vessels = []
+
+            # loop over our fleet to identify which vessel can take the current trade.
+            for current_vessel in self._fleet:
+                current_vessel_schedule = current_vessel.schedule.copy()
+                current_vessel_schedule.add_transportation(current_trade)
+
+                if current_vessel_schedule.verify_schedule():
+                    available_vessels.append(current_vessel)
+
+            # here we link the current trade with list of vessels that can take it
+            feasible_trades[current_trade] = available_vessels
+            """
+            Find vessels capable of transporting cargoes.
+    
+            Responsibilities:
+            - Check ship capacity.
+            - Check pickup and delivery deadlines.
+            - Consider existing commitments.
+            - Find valid pickup/drop-off orders.
+            """
+        # return the dictionary of all trades and their available vessels.
+        return feasible_trades
+
+    
+           
 
     def select_best_vessel(self, trade):
+        # this function will recieve the output of the find_feasible_schedules function and identify the best vessel 
+        # for this trade.
+        # 
+        #  
         """
         Compare available vessels for a cargo.
         """
-        raise NotImplementedError
+        #1. get all vessels that can take this trade.
+        feasible_vessels = self.find_feasible_schedules([trade])
+
+        #2. check if there are vessels that can take this trade, if not return None.
+        available_vessels = feasible_vessels.get(trade, [])
+        if available_vessels:
+            return available_vessels[0]
+
+        return None
 
 
     # ==============================================
