@@ -1,4 +1,3 @@
-
 # ==================================================
 # COMP6203 INTELLIGENT AGENTS — GROUP N
 # MABLE MARITIME SHIPPING AGENT
@@ -8,7 +7,6 @@ from mable.cargo_bidding import TradingCompany
 
 
 class Companyn(TradingCompany):
-
     # ==============================================
     # DEVELOPER 1 — VESSEL SCHEDULING
     # ==============================================
@@ -31,7 +29,6 @@ class Companyn(TradingCompany):
         """
         raise NotImplementedError
 
-
     # ==============================================
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
@@ -46,7 +43,47 @@ class Companyn(TradingCompany):
         - Empty repositioning
         - Additional scheduling costs
         """
-        raise NotImplementedError
+        # Loading Fuel Cost
+        loading_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
+        loadFuel = vessel.get_loading_consumption(
+            loading_time
+        ) + vessel.get_unloading_consumption(loading_time)
+
+        # Loaded Sailing
+        sailDist = self.headquarters.get_network_distance(
+            trade.origin_port, trade.destination_port
+        )
+        sailTime = vessel.get_travel_time(sailDist)
+        ladenFuel = vessel.get_laden_consumption(sailTime, vessel.speed)
+
+        # Ballast time (Shcedule for cahnging vessel locaiton start if it is from previous trade)
+        stops = vessel.schedule.get_simple_schedule()
+        if len(stops) > 0:
+            relDist = self.headquarters.get_network_distance(
+                stops[-1][1].destination_port, trade.origin_port
+            )
+        else:
+            relDist = self.headquarters.get_network_distance(
+                vessel.location, trade.origin_port
+            )
+        relTime = vessel.get_travel_time(relDist)
+        ballFuel = vessel.get_ballast_consumption(relTime, vessel.speed)
+
+        # Additional Scheduling costs
+        # MABLE's .completion_time() already calculates port waiting times automatically
+
+        # Calculate Working time
+        workTime = loading_time + loading_time + sailTime + relTime
+        copySchedule = vessel.schedule.copy()
+        copySchedule.add_transportation(trade)
+        totalAddedTime = (
+            copySchedule.competion_time() - vessel.schedule.completion_time()
+        )
+        waitTime = max(0, totalAddedTime - workTime)
+        idleFuel = vessel.get_idle_consumption(waitTime)
+
+        shipCost = loadFuel + ladenFuel + ballFuel + idleFuel  # Sum of costs
+        return shipCost
 
     def calculate_bid(self, trade, estimated_cost):
         """
@@ -58,7 +95,6 @@ class Companyn(TradingCompany):
         - Risks from simultaneously winning cargoes
         """
         raise NotImplementedError
-
 
     # ==============================================
     # DEVELOPER 3 — ROUTE OPTIMISATION
@@ -87,7 +123,6 @@ class Companyn(TradingCompany):
         """
         raise NotImplementedError
 
-
     # ==============================================
     # DEVELOPER 4 — MABLE INTEGRATION
     # ==============================================
@@ -114,8 +149,7 @@ class Companyn(TradingCompany):
         """
         raise NotImplementedError
 
-    def receive(self, contracts, auction_ledger=None,
-                *args, **kwargs):
+    def receive(self, contracts, auction_ledger=None, *args, **kwargs):
         """
         Process won contracts.
 
