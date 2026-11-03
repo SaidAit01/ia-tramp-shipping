@@ -102,32 +102,370 @@ class Company12(TradingCompany):
         raise NotImplementedError
 
 
-    # ==============================================
-    # DEVELOPER 3 — ROUTE OPTIMISATION
-    # ==============================================
 
-    def optimise_routes(self, proposed_schedules):
-        """
-        Improve cargo and vessel schedules.
+   
+    # ========================================================
+    # DEVELOPER 3 — SPRINT 1
+    # EXHAUSTIVE CARGO INSERTION SEARCH
+    # ========================================================
+    #
+    # Objective:
+    # find the shortest feasible vessel schedule by
+    # checking every valid pickup and delivery insertion
+    # combination.
+    #
+    # The original schedule is never modified.
+    #
+    # MABLE methods:
+    # - get_insertion_points()
+    # - add_transportation()
+    # - verify_schedule()
+    # - completion_time()
+    # - copy()
+    #
+    # ========================================================
 
-        Possible approaches:
-        - Multi-start insertion
-        - Local search
-        - Reduced empty sailing
-        - Better cargo combinations
+    def _collect_slots(self, original_route):
         """
-        raise NotImplementedError
+        read the insertion positions made available by mable.
+
+        this returns:
+            list: Available insertion points.
+            None: Unable to obtain insertion points.
+
+        no arbitrary limit is imposed on the search.
+        """
+        import logging
+
+        log = logging.getLogger(__name__)
+
+        try:
+            slot_sequence = original_route.get_insertion_points()
+
+            if slot_sequence is None:
+                return None
+
+            return list(slot_sequence)
+
+        except (AttributeError, TypeError,
+                ValueError, RuntimeError) as fault:
+
+            log.warning(
+                "Dev3: insertion points unavailable: %s",
+                fault
+            )
+            return None
+
+
+    def _ordered_slot_pairs(self, slot_sequence):
+        """
+        generate every pickup/drop-off insertion pair.
+
+        Pickup must appear before or at the drop-off
+        insertion position.
+
+        Example:
+            Slots = [0, 1, 2]
+
+            Generated pairs:
+            (0,0), (0,1), (0,2),
+            (1,1), (1,2), (2,2)
+
+        Uses a generator so combinations are produced
+        one at a time rather than stored in memory.
+        """
+
+        for pickup_order, loading_slot in enumerate(
+            slot_sequence
+        ):
+
+            for unloading_slot in slot_sequence[
+                pickup_order:
+            ]:
+
+                yield loading_slot, unloading_slot
+
+
+    def _attempt_placement(
+        self,
+        original_route,
+        shipment,
+        loading_slot,
+        unloading_slot
+    ):
+        """
+        this attempts a single pickup/drop-off insertion.
+
+        A fresh copy of the original schedule is used.
+
+        this Returns:
+            Candidate schedule if verified by MABLE.
+            None if insertion fails or is infeasible.
+        """
+        import logging
+
+        log = logging.getLogger(__name__)
+
+        try:
+            route_variant = original_route.copy()
+
+            # MABLE Lab 2 uses positional arguments.
+            route_variant.add_transportation(
+                shipment,
+                loading_slot,
+                unloading_slot
+            )
+
+            # Check both timing and cargo constraints.
+            if not route_variant.verify_schedule():
+                return None
+
+            return route_variant
+
+        except (AttributeError, TypeError,
+                ValueError, RuntimeError,
+                IndexError) as fault:
+
+            log.debug(
+                "Dev3: insertion rejected: %s",
+                fault
+            )
+
+            return None
+
+
+    def _finish_time(self, route_variant):
+        """
+        obtain the estimated schedule completion time.
+
+        mable uses this to estimate the duration of
+        the vessel's planned operations.
+
+        Returns:
+            Non-negative finite numeric completion time,
+            or None if the estimate fails.
+        """
+        import math
+
+        try:
+            completion_value = float(
+                route_variant.completion_time()
+            )
+
+            if (math.isfinite(completion_value)
+                    and completion_value >= 0):
+                return completion_value
+
+        except (AttributeError, TypeError,
+                ValueError, RuntimeError,
+                OverflowError):
+            pass
+
+        return None
+
+
+    def _append_as_fallback(
+        self,
+        original_route,
+        shipment
+    ):
+        """
+        try the original simple scheduling strategy.
+
+        this fallback adds the entire cargo job
+        after the existing vessel commitments.
+
+        Returns:
+            Verified appended schedule or None.
+
+        t never changes the original vessel schedule.
+        """
+        import logging
+
+        log = logging.getLogger(__name__)
+
+        try:
+            backup_route = original_route.copy()
+
+            # Supplying only the shipment appends it.
+            backup_route.add_transportation(shipment)
+
+            if backup_route.verify_schedule():
+                return backup_route
+
+        except (AttributeError, TypeError,
+                ValueError, RuntimeError) as fault:
+
+            log.debug(
+                "Dev3: append fallback failed: %s",
+                fault
+            )
+
+        return None
+
+
+    def find_best_trade_insertion(
+        self,
+        vessel_schedule,
+        cargo
+    ):
+        """
+       main sprint 1 optimisation function.
+
+        Inputs:
+            vessel_schedule:
+                Current or proposed MABLE Schedule.
+
+            cargo:
+                The new TimeWindowTrade to insert.
+
+        Algorithm:
+            1. Obtain all insertion points.
+            2. Generate all ordered pickup/drop pairs.
+            3. Make a fresh schedule copy for each pair.
+            4. Attempt insertion and verify feasibility.
+            5. Compare completion times.
+            6. Keep the shortest feasible schedule.
+            7. If no insertion works, try appending.
+
+        this returns:
+            Best feasible schedule or None.
+
+        important:
+            this method does not update MABLE's real
+            vessel schedules or call apply_schedules().
+        """
+        import logging
+
+        log = logging.getLogger(__name__)
+
+        preferred_route = None
+        lowest_duration = float("inf")
+
+        combinations_checked = 0
+        feasible_routes_found = 0
+
+        # ----------------------------------------------
+        # Stage 1: Get insertion locations.
+        # ----------------------------------------------
+
+        available_slots = self._collect_slots(
+            vessel_schedule
+        )
+
+        # Missing insertion information should not
+        # prevent the normal append fallback.
+        if available_slots is None:
+            available_slots = []
+
+        # ----------------------------------------------
+        # Stage 2: Exhaustive insertion search.
+        # ----------------------------------------------
+
+        for loading_slot, unloading_slot in (
+            self._ordered_slot_pairs(available_slots)
+        ):
+
+            combinations_checked += 1
+
+            proposed_variant = self._attempt_placement(
+                vessel_schedule,
+                cargo,
+                loading_slot,
+                unloading_slot
+            )
+
+            if proposed_variant is None:
+                continue
+
+            feasible_routes_found += 1
+
+            # preserve the first valid schedule in case
+            # completion_time() is unavailable.
+            if preferred_route is None:
+                preferred_route = proposed_variant
+
+            estimated_duration = self._finish_time(
+                proposed_variant
+            )
+
+            if estimated_duration is None:
+                continue
+
+            # the shortest valid schedule becomes
+            # the current best option.
+            if estimated_duration < lowest_duration:
+
+                lowest_duration = estimated_duration
+                preferred_route = proposed_variant
+
+        # ----------------------------------------------
+        # Stage 3: Safe append fallback.
+        # ----------------------------------------------
+
+        if preferred_route is None:
+
+            preferred_route = self._append_as_fallback(
+                vessel_schedule,
+                cargo
+            )
+
+            if preferred_route is not None:
+                log.debug(
+                    "Dev3: used append fallback"
+                )
+
+        # ----------------------------------------------
+        # Stage 4: Debug information.
+        # ----------------------------------------------
+
+        log.debug(
+            "Dev3: checked=%d, feasible=%d, "
+            "schedule_found=%s",
+            combinations_checked,
+            feasible_routes_found,
+            preferred_route is not None
+        )
+
+        return preferred_route
+
+
+    # ========================================================
+    # COMPATIBILITY WITH DEVELOPER 4
+    # ========================================================
+
+    def optimise_routes(
+        self,
+        proposed_schedules,
+        won_trades=None
+    ):
+        """
+        Temporary Sprint 1 compatibility method.
+
+        Insertion optimisation is performed while
+        individual cargoes are being assigned.
+
+        Developer 4 can continue calling this method
+        without changing their current interface.
+
+        No second optimisation is performed here.
+        """
+
+        return proposed_schedules
+
 
     def evaluate_future_trades(self, future_trades):
         """
-        Evaluate next month's cargo opportunities.
+        Sprint 1 compatibility method.
 
-        Consider:
-        - Future vessel locations
-        - Repositioning costs
-        - Potential future profitability
+        Future-aware optimisation is outside the
+        current sprint's requirements.
+
+        Returning an empty dictionary keeps
+        Developer 4's pre_inform() interface working.
         """
-        raise NotImplementedError
+
+        return {}
 
 
     # ==============================================
@@ -217,25 +555,41 @@ class Company12(TradingCompany):
             return
         
         # assinging the each won trade to a valid vessel schedule
+       
+        # Assign each won trade to a valid vessel schedule
         proposed_schedules = {}
-        for trade in won_trades: 
+
+        for trade in won_trades:
             is_assigned = False
 
-            for vessel in self._fleet: 
-                # checking if this vessel was already updated in this loop 
-                current_schedule = proposed_schedules.get(vessel, vessel.schedule)
-                new_schedule = current_schedule.copy()
+            for vessel in self.fleet:
+                # Check whether this vessel already has an
+                # updated schedule from the current auction.
+                current_schedule = proposed_schedules.get(
+                    vessel,
+                    vessel.schedule
+                )
 
-                # Adding the won trade to the schedule and verify the time windows and the capacity. 
-                new_schedule.add_transportation(trade)
-                if new_schedule.verify_schedule(): 
+                # Developer 3: Check all valid insertion
+                # positions instead of simply appending.
+                new_schedule = self.find_best_trade_insertion(
+                    current_schedule,
+                    trade
+                )
+
+                # Store the new schedule if MABLE verified it.
+                if new_schedule is not None:
                     proposed_schedules[vessel] = new_schedule
-                    is_assigned = True 
-                    break 
+                    is_assigned = True
+                    break
+
+            if not is_assigned:
+                print(f"WARNING: Could not assign trade {trade}")
+
 
         # Passing the proposed schedule to the route optimiser 
         try: 
-            final_schedules = self.optimise_routes(proposed_schedules)
+            final_schedules = self.optimise_routes(proposed_schedules, won_trades)
         except NotImplementedError:
             final_schedules = proposed_schedules
 
