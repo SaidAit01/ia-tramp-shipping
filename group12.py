@@ -96,7 +96,9 @@ class Companyn(TradingCompany):
         - Incremental costs
         - Risks from simultaneously winning cargoes
         """
-        raise NotImplementedError
+        profit_factor = 1.2  # This can be tuned or changed as needed
+        bid_amount = estimated_cost * profit_factor
+        return Bid(amount=bid_amount, trade=trade)
 
     # ==============================================
     # DEVELOPER 3 — ROUTE OPTIMISATION
