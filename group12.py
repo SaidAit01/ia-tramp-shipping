@@ -4,6 +4,8 @@
 # ==================================================
 
 from mable.cargo_bidding import TradingCompany
+from mable.examples import environment, fleets, shipping  # noqa: F401
+from mable.transport_operation import Bid, ScheduleProposal  # noqa: F401
 
 
 class Companyn(TradingCompany):
@@ -77,7 +79,7 @@ class Companyn(TradingCompany):
         copySchedule = vessel.schedule.copy()
         copySchedule.add_transportation(trade)
         totalAddedTime = (
-            copySchedule.competion_time() - vessel.schedule.completion_time()
+            copySchedule.completion_time() - vessel.schedule.completion_time()
         )
         waitTime = max(0, totalAddedTime - workTime)
         idleFuel = vessel.get_idle_consumption(waitTime)
