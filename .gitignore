@@ -1,7 +1,10 @@
-echo "venv/" >> .gitignore
+echo "venv/" > .gitignore
 echo ".venv/" >> .gitignore
 echo "__pycache__/" >> .gitignore
 echo ".DS_Store" >> .gitignore
 echo "*.whl" >> .gitignore
 echo "*.zip" >> .gitignore
 echo "metrics_*.json" >> .gitignore
+echo "precomputed_routes.pickle" >> .gitignore
+echo "routing_graph_world_mask.pkl" >> .gitignore*.pickle
+*.pkl
