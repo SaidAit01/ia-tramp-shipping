@@ -1,0 +1,10 @@
+venv/
+.venv/
+venv_backup/
+__pycache__/
+.DS_Store
+*.whl
+*.zip
+metrics_*.json
+*.pickle
+*.pkl
