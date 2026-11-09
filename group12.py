@@ -4,6 +4,10 @@
 # MABLE MARITIME SHIPPING AGENT
 # ==================================================
 
+from collections import Counter
+from time import monotonic
+
+from mable.simulation_space.universe import OnJourney
 from mable.cargo_bidding import TradingCompany
 
 
@@ -431,27 +435,139 @@ class Company12(TradingCompany):
 
 
     # ========================================================
-    # COMPATIBILITY WITH DEVELOPER 4
+    # DEVELOPER 3 - SPRINT 2
+    # CHEAPEST FEASIBLE FLEET PLAN AFTER THE AUCTION
     # ========================================================
 
-    def optimise_routes(
-        self,
-        proposed_schedules,
-        won_trades=None
-    ):
-        """
-        Temporary Sprint 1 compatibility method.
+    def estimate_remaining_route_fuel_cost(self, vessel, candidateSchedule, routeDistanceCache):
+        """Estimate sailing and handling costs for a verified schedule."""
+        previousPort = vessel.location
+        if isinstance(previousPort, OnJourney):
+            previousPort = previousPort.destination  # Approximate the remaining route from the current leg's endpoint.
 
-        Insertion optimisation is performed while
-        individual cargoes are being assigned.
+        cargoAmountOnBoard = sum(
+            vessel.current_load(cargoType) for cargoType in vessel.loadable_cargo_types()
+        )
+        totalFuelConsumption = 0.0
+        for stopType, scheduledTrade in candidateSchedule.get_simple_schedule():
+            isPickupStop = stopType == "PICK_UP"
+            stopPort = scheduledTrade.origin_port if isPickupStop else scheduledTrade.destination_port
+            legKey = (previousPort, stopPort)
+            if legKey not in routeDistanceCache:
+                routeDistanceCache[legKey] = self.headquarters.get_network_distance(previousPort, stopPort)
 
-        Developer 4 can continue calling this method
-        without changing their current interface.
+            sailingHours = vessel.get_travel_time(routeDistanceCache[legKey])
+            if cargoAmountOnBoard > 1e-9:
+                totalFuelConsumption += vessel.get_laden_consumption(sailingHours, vessel.speed)
+            else:
+                totalFuelConsumption += vessel.get_ballast_consumption(sailingHours, vessel.speed)
 
-        No second optimisation is performed here.
-        """
+            handlingHours = vessel.get_loading_time(scheduledTrade.cargo_type, scheduledTrade.amount)
+            if isPickupStop:
+                totalFuelConsumption += vessel.get_loading_consumption(handlingHours)
+                cargoAmountOnBoard += scheduledTrade.amount  # The next leg now carries this cargo.
+            else:
+                totalFuelConsumption += vessel.get_unloading_consumption(handlingHours)
+                cargoAmountOnBoard -= scheduledTrade.amount  # The cargo is ashore before the ship sails again.
+            previousPort = stopPort
 
-        return proposed_schedules
+        return vessel.get_cost(totalFuelConsumption)
+
+    def build_cheapest_insertion_plan(self, orderedWonTrades, existingSchedules, scoreSchedule, searchDeadline):
+        """Build a fleet plan from scratch for one order of newly won cargoes."""
+        candidateFleetSchedules = {}  # Dict maps each ship to its latest draft for this trial.
+        for newlyWonTrade in orderedWonTrades:
+            cheapestVesselAndSchedule = None  # Keep one (ship, schedule) tuple instead of sorting every option.
+            lowestAdditionalFuelCost = float("inf")
+
+            for eligibleVessel, existingSchedule in existingSchedules.items():
+                if newlyWonTrade.cargo_type not in eligibleVessel.loadable_cargo_types():
+                    continue
+                currentCandidateSchedule = candidateFleetSchedules.get(eligibleVessel, existingSchedule)
+                currentRouteCost = scoreSchedule(eligibleVessel, currentCandidateSchedule)  # What this ship already costs to run.
+                availableInsertionSlots = self._collect_slots(currentCandidateSchedule) or []
+
+                for pickupSlot, dropoffSlot in self._ordered_slot_pairs(availableInsertionSlots):
+                    if monotonic() >= searchDeadline:
+                        return None  # Keep the best finished plan if the search runs out of time.
+                    verifiedSchedule = self._attempt_placement(
+                        currentCandidateSchedule, newlyWonTrade, pickupSlot, dropoffSlot
+                    )
+                    if verifiedSchedule is None:  # MABLE rejected the pickup and delivery plan.
+                        continue
+                    additionalFuelCost = scoreSchedule(eligibleVessel, verifiedSchedule) - currentRouteCost
+                    if additionalFuelCost < lowestAdditionalFuelCost:
+                        lowestAdditionalFuelCost = additionalFuelCost
+                        cheapestVesselAndSchedule = eligibleVessel, verifiedSchedule
+
+            if cheapestVesselAndSchedule is None:
+                return None  # An incomplete trial must never replace the original plan.
+            selectedVessel, selectedSchedule = cheapestVesselAndSchedule
+            candidateFleetSchedules[selectedVessel] = selectedSchedule
+
+        return candidateFleetSchedules
+
+    def optimise_routes(self, proposed_schedules, won_trades=None):
+        """Compare the first-fit plan with bounded, cost-ranked insertion trials."""
+        newlyWonTrades = list(won_trades or ())
+        if not newlyWonTrades:
+            return proposed_schedules
+
+        searchDeadline = monotonic() + 2.0  # Limit extra search time after first-fit.
+        existingSchedules = {vessel: vessel.schedule for vessel in self.fleet}
+        routeDistanceCache = {}  # Dict keys are ordered port pairs, so repeat legs reuse one distance lookup.
+
+        def scoreSchedule(vessel, candidateSchedule):
+            return self.estimate_remaining_route_fuel_cost(vessel, candidateSchedule, routeDistanceCache)
+
+        def fleetFuelCost(changedSchedules):
+            # Score every ship so moving work between vessels is a fair comparison.
+            return sum(
+                scoreSchedule(vessel, changedSchedules.get(vessel, existingSchedule))
+                for vessel, existingSchedule in existingSchedules.items()
+            )
+
+        requiredDeliveries = Counter(newlyWonTrades)  # A Counter checks both which jobs exist and how many times.
+        for existingSchedule in existingSchedules.values():
+            requiredDeliveries.update(existingSchedule.get_scheduled_trades())
+
+        scheduledDeliveries = Counter(
+            scheduledTrade
+            for vessel, existingSchedule in existingSchedules.items()
+            for scheduledTrade in proposed_schedules.get(vessel, existingSchedule).get_scheduled_trades()
+        )
+        cheapestCompletePlan = proposed_schedules
+        lowestFleetFuelCost = (
+            fleetFuelCost(proposed_schedules)
+            if scheduledDeliveries == requiredDeliveries else float("inf")
+        )
+
+        # Changing the order can stop a flexible job from taking the slot a tight job needs.
+        # Greedy insertion picks the cheapest next move. Trying several orders helps when early choices block later jobs.
+        largestCargoFirst = sorted(newlyWonTrades, key=lambda trade: trade.amount, reverse=True)
+        triedCargoOrders = set()  # Store each ordered tuple once so duplicate trials cost no search time.
+        for proposedCargoOrder in (newlyWonTrades, largestCargoFirst, newlyWonTrades[::-1]):
+            cargoOrderKey = tuple(proposedCargoOrder)
+            if cargoOrderKey in triedCargoOrders:
+                continue
+            triedCargoOrders.add(cargoOrderKey)
+            if monotonic() >= searchDeadline:
+                break
+
+            alternativeFleetPlan = self.build_cheapest_insertion_plan(
+                proposedCargoOrder, existingSchedules, scoreSchedule, searchDeadline
+            )
+            if alternativeFleetPlan is None:
+                continue
+
+            alternativeFuelCost = fleetFuelCost(alternativeFleetPlan)
+            if alternativeFuelCost < lowestFleetFuelCost:
+                cheapestCompletePlan = alternativeFleetPlan
+                lowestFleetFuelCost = alternativeFuelCost  # Future trials must beat this plan.
+
+        return cheapestCompletePlan
+
+
 
 
     def evaluate_future_trades(self, future_trades):
@@ -587,7 +703,7 @@ class Company12(TradingCompany):
                 print(f"WARNING: Could not assign trade {trade}")
 
 
-        # Passing the proposed schedule to the route optimiser 
+        # Dev 3 Sprint 2 compares the first-fit plan with cheaper ways to carry the wins. 
         try: 
             final_schedules = self.optimise_routes(proposed_schedules, won_trades)
         except NotImplementedError:
