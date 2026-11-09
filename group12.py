@@ -17,26 +17,44 @@ class Company12(TradingCompany):
     # DEVELOPER 1 — VESSEL SCHEDULING
     # ==============================================
 
-    def find_feasible_schedules(self, trades):
-        """this function recieve all the availbale tradeds and then:
+    def find_feasible_schedules(self, trades, reset_tentative=True):
+        """ this function recieve all the availbale tradeds and then: 
         1. loop over our fleet of vessels.
         2. check the current vessel schedule and take a copy of it.
         3. add the new trade to the copied schedule and try to verify the coming trade with current vessel schedule.
         4. if works? add the vessel to the list of available vessels for that trade.
         5. return a dictionary of all trades and their available vessels.
         """
+
+        # initialize a tempral schedule to store the vessels schedules to prevent the current vessel from reserving conflicts trades
+        # this if checks if we are in the begining? we create a copy of the vessel's schedules and store them in the dictionary
+        if reset_tentative or not hasattr(self,"tentative_schedules"):
+            self.tentative_schedules = {}
+            for vessel in self.fleet:
+                self.tentative_schedules[vessel] = vessel.schedule.copy()     
+
         feasible_trades = {}
 
         for current_trade in trades:
             available_vessels = []
 
             # loop over our fleet to identify which vessel can take the current trade.
-            for current_vessel in self._fleet:
-                current_vessel_schedule = current_vessel.schedule.copy()
-                current_vessel_schedule.add_transportation(current_trade)
+            for current_vessel in self.fleet:
+                #retrive the current vessel's schedule from the temporal table
+                original_schedule = self.tentative_schedules.get(current_vessel, current_vessel.schedule.copy())
 
-                if current_vessel_schedule.verify_schedule():
+                # try to fit the schedule in the vessel using find_best_trade_insertion
+                candidate_schedule = self.find_best_trade_insertion(original_schedule,current_trade)
+
+                # if successeded, we append this vessel to the available vessels for this trade
+                if candidate_schedule is not None:
                     available_vessels.append(current_vessel)
+
+                # current_vessel_schedule = current_vessel.schedule.copy()
+                # current_vessel_schedule.add_transportation(current_trade)
+
+                # if current_vessel_schedule.verify_schedule():
+                #     available_vessels.append(current_vessel)
 
             # here we link the current trade with list of vessels that can take it
             feasible_trades[current_trade] = available_vessels
@@ -60,15 +78,29 @@ class Company12(TradingCompany):
         """
         Compare available vessels for a cargo.
         """
-        # 1. get all vessels that can take this trade.
-        feasible_vessels = self.find_feasible_schedules([trade])
+        #1. get all vessels that can take this trade.
+        feasible_vessels = self.find_feasible_schedules([trade], reset_tentative=False)
 
         # 2. check if there are vessels that can take this trade, if not return None.
         available_vessels = feasible_vessels.get(trade, [])
-        if available_vessels:
-            return available_vessels[0]
 
-        return None
+
+        if not available_vessels:
+            return None
+
+        # start with first one
+        best_vessel = available_vessels[0]
+
+        # update the temporal table for it to reserve this trade 
+        original_schedule = self.tentative_schedules.get(best_vessel,best_vessel.schedule.copy())
+        
+        updated_schedule=self.find_best_trade_insertion(original_schedule,trade)
+
+        if updated_schedule is not None:
+            self.tentative_schedules[best_vessel]= updated_schedule
+
+
+        return best_vessel    
 
     # ==============================================
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
