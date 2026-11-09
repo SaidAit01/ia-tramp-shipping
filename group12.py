@@ -74,7 +74,53 @@ class Company12(TradingCompany):
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
 
-    def estimate_transport_cost(self, trade, vessel):
+    # Sprint 2
+    def calculate_schedule_cost(self, vessel, schedule):
+        stops = schedule.get_simple_schedule()
+
+        if len(stops) == 0:
+            return 0.0
+
+        current_port = vessel.location  # Check ship start
+        current_load = 0  # Check oil in ship
+        total_fuel = 0.0
+        active_time = 0.0
+
+        for action, trade_item in stops:
+            if action == "PICK_UP":
+                target_port = trade_item.origin_port
+            else:
+                target_port = trade_item.destination_port
+
+            sailDist = self.headquarters.get_network_distance(current_port, target_port)
+            sailTime = vessel.get_travel_time(sailDist)
+            active_time += sailTime
+
+            if current_load == 0:
+                total_fuel += vessel.get_ballast_consumption(sailTime, vessel.speed)
+            else:
+                total_fuel += vessel.get_laden_consumption(sailTime, vessel.speed)
+
+            op_time = vessel.get_loading_time(trade_item.cargo_type, trade_item.amount)
+            active_time += op_time
+
+            if action == "PICK_UP":
+                total_fuel += vessel.get_loading_consumption(op_time)
+                current_load += trade_item.amount
+            else:
+                total_fuel += vessel.get_unloading_consumption(op_time)
+                current_load -= trade_item.amount
+
+            current_port = target_port
+
+        wait_time = max(0.0, schedule.completion_time() - active_time)
+        total_fuel += vessel.get_idle_consumption(wait_time)
+        return total_fuel
+
+    # Sprint 1
+    def estimate_transport_cost(
+        self, trade, vessel, new_schedule=None, old_schedule=None
+    ):
         """
         Estimate cargo transportation costs.
 
@@ -124,6 +170,21 @@ class Company12(TradingCompany):
         idleFuel = vessel.get_idle_consumption(waitTime)
 
         shipCost = loadFuel + ladenFuel + ballFuel + idleFuel  # Sum of costs
+
+        if old_schedule == None:
+            old_schedule = vessel.schedule
+
+        if new_schedule == None:
+            new_schedule = self.find_best_trade_insertion(
+                old_schedule, trade
+            )  # uses Julious's Function
+
+        if new_schedule != None:
+            old_cost = self.calculate_schedule_cost(vessel, old_schedule)
+            new_cost = self.calculate_schedule_cost(vessel, new_schedule)
+            marginal_cost = new_cost - old_cost
+            return max(loadFuel, marginal_cost)
+
         return shipCost
 
     def calculate_bid(self, trade, estimated_cost):
@@ -135,9 +196,11 @@ class Company12(TradingCompany):
         - Incremental costs
         - Risks from simultaneously winning cargoes
         """
-        profit_factor = 1.2  # This can be tuned or changed as needed
+        base_factor = 1.15  # This can be tuned or changed as needed
+        risk_buffer = 0.10  # Extra buffer in case multiple simultaneous wins alter the ship's route
+        profit_factor = base_factor + risk_buffer
         bid_amount = estimated_cost * profit_factor
-        return Bid(amount=bid_amount, trade=trade)
+        return bid_amount  # Changed to Work with Saiid's inform(method)
 
     # ========================================================
     # DEVELOPER 3 — SPRINT 1
