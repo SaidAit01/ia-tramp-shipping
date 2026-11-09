@@ -35,7 +35,7 @@ class Companyn(TradingCompany):
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
 
-    def estimate_transport_cost(self, trade, vessel):T
+    def estimate_transport_cost(self, trade, vessel):
         """
         Estimate cargo transportation costs.
 
@@ -58,7 +58,7 @@ class Companyn(TradingCompany):
         sailTime = vessel.get_travel_time(sailDist)
         ladenFuel = vessel.get_laden_consumption(sailTime, vessel.speed)
 
-        # Ballast time (Shcedule for cahnging vessel locaiton start if it is from previous trade)
+        # Ballast time (Schedule for changing vessel location start if it is from previous trade)
         stops = vessel.schedule.get_simple_schedule()
         if len(stops) > 0:
             relDist = self.headquarters.get_network_distance(
