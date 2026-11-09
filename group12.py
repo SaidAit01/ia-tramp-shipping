@@ -35,7 +35,7 @@ class Companyn(TradingCompany):
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
 
-    def estimate_transport_cost(self, trade, vessel):
+    def estimate_transport_cost(self, trade, vessel):T
         """
         Estimate cargo transportation costs.
 
