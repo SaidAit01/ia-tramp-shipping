@@ -9,9 +9,9 @@ from mable.transport_operation import Bid, ScheduleProposal  # noqa: F401
 
 
 class Company12(TradingCompany):
-    def __init__(self, name, vessels, cargoes):
-        # intialising the parent TradingCompany class
-        super().__init__(fleet, name)
+#     def __init__(self, name, vessels, cargoes):
+#         # intialising the parent TradingCompany class
+#         super().__init__(fleet, name)
 
     # ==============================================
     # DEVELOPER 1 — VESSEL SCHEDULING
@@ -73,8 +73,7 @@ class Company12(TradingCompany):
     def select_best_vessel(self, trade):
         # this function will recieve the output of the find_feasible_schedules function and identify the best vessel
         # for this trade.
-        #
-        #
+
         """
         Compare available vessels for a cargo.
         """
@@ -84,21 +83,25 @@ class Company12(TradingCompany):
         # 2. check if there are vessels that can take this trade, if not return None.
         available_vessels = feasible_vessels.get(trade, [])
 
-
         if not available_vessels:
             return None
+     
+        best_vessel = None
+        best_schedule = None
+        miminum_cost=float('inf')
 
-        # start with first one
-        best_vessel = available_vessels[0]
+        for vessel in available_vessels:
+            current_schedule = self.tentative_schedules.get(vessel,vessel.schedule.copy())
+            candidate_schedule = self.find_best_trade_insertion(current_schedule,trade)
+            if candidate_schedule is not None:
+                cost= self.estimate_transport_cost(trade,vessel,candidate_schedule,current_schedule)
+                if cost<miminum_cost:
+                    miminum_cost=cost
+                    best_vessel=vessel
+                    best_schedule=candidate_schedule
 
-        # update the temporal table for it to reserve this trade 
-        original_schedule = self.tentative_schedules.get(best_vessel,best_vessel.schedule.copy())
-        
-        updated_schedule=self.find_best_trade_insertion(original_schedule,trade)
-
-        if updated_schedule is not None:
-            self.tentative_schedules[best_vessel]= updated_schedule
-
+        if best_vessel is not None and best_schedule is not None:
+            self.tentative_schedules[best_vessel] = best_schedule
 
         return best_vessel    
 
