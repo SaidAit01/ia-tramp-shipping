@@ -8,16 +8,20 @@ from mable.cargo_bidding import TradingCompany
 
 
 class Company12(TradingCompany):
-    def __init__(self, name, vessels, cargoes):
-        #intialising the parent TradingCompany class
-        super () .__init__(fleet, name)
+
+    def __init__(self, fleet, name):
+        super().__init__(fleet, name)
+        self.future_trades = []
+        self.next_auction_time = None
+        self.future_opportunity_scores = {}
+        self.auction_history = []
 
 
     # ==============================================
     # DEVELOPER 1 — VESSEL SCHEDULING
     # ==============================================
 
-    def find_feasible_schedules(self, trades):
+    def find_feasible_schedules(self, trades, reset_tentative=True):
         """ this function recieve all the availbale tradeds and then: 
         1. loop over our fleet of vessels.
         2. check the current vessel schedule and take a copy of it.
@@ -25,18 +29,36 @@ class Company12(TradingCompany):
         4. if works? add the vessel to the list of available vessels for that trade.
         5. return a dictionary of all trades and their available vessels.
         """
+
+        # initialize a tempral schedule to store the vessels schedules to prevent the current vessel from reserving conflicts trades
+        # this if checks if we are in the begining? we create a copy of the vessel's schedules and store them in the dictionary
+        if reset_tentative or not hasattr(self,"tentative_schedules"):
+            self.tentative_schedules = {}
+            for vessel in self.fleet:
+                self.tentative_schedules[vessel] = vessel.schedule.copy()     
+
         feasible_trades = {}
 
         for current_trade in trades:
             available_vessels = []
 
             # loop over our fleet to identify which vessel can take the current trade.
-            for current_vessel in self._fleet:
-                current_vessel_schedule = current_vessel.schedule.copy()
-                current_vessel_schedule.add_transportation(current_trade)
+            for current_vessel in self.fleet:
+                #retrive the current vessel's schedule from the temporal table
+                original_schedule = self.tentative_schedules.get(current_vessel, current_vessel.schedule.copy())
 
-                if current_vessel_schedule.verify_schedule():
+                # try to fit the schedule in the vessel using find_best_trade_insertion
+                candidate_schedule = self.find_best_trade_insertion(original_schedule,current_trade)
+
+                # if successeded, we append this vessel to the available vessels for this trade
+                if candidate_schedule is not None:
                     available_vessels.append(current_vessel)
+
+                # current_vessel_schedule = current_vessel.schedule.copy()
+                # current_vessel_schedule.add_transportation(current_trade)
+
+                # if current_vessel_schedule.verify_schedule():
+                #     available_vessels.append(current_vessel)
 
             # here we link the current trade with list of vessels that can take it
             feasible_trades[current_trade] = available_vessels
@@ -64,45 +86,81 @@ class Company12(TradingCompany):
         Compare available vessels for a cargo.
         """
         #1. get all vessels that can take this trade.
-        feasible_vessels = self.find_feasible_schedules([trade])
+        feasible_vessels = self.find_feasible_schedules([trade], reset_tentative=False)
 
         #2. check if there are vessels that can take this trade, if not return None.
         available_vessels = feasible_vessels.get(trade, [])
-        if available_vessels:
-            return available_vessels[0]
-
-        return None
 
 
-    # ==============================================
+        if not available_vessels:
+            return None
+
+        # start with first one
+        best_vessel = available_vessels[0]
+
+        # update the temporal table for it to reserve this trade 
+        original_schedule = self.tentative_schedules.get(best_vessel,best_vessel.schedule.copy())
+        
+        updated_schedule=self.find_best_trade_insertion(original_schedule,trade)
+
+        if updated_schedule is not None:
+            self.tentative_schedules[best_vessel]= updated_schedule
+
+
+        return best_vessel    
+        
+
+# ==============================================
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
 
     def estimate_transport_cost(self, trade, vessel):
         """
         Estimate cargo transportation costs.
-
-        Consider:
-        - Loading and unloading
-        - Loaded sailing
-        - Empty repositioning
-        - Additional scheduling costs
         """
-        raise NotImplementedError
+        # Loading and Unloading Fuel Cost
+        loading_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
+        loadFuel = vessel.get_loading_consumption(loading_time) + vessel.get_unloading_consumption(loading_time)
+
+        # Loaded Sailing Cost
+        sailDist = self.headquarters.get_network_distance(trade.origin_port, trade.destination_port)
+        sailTime = vessel.get_travel_time(sailDist)
+        ladenFuel = vessel.get_laden_consumption(sailTime, vessel.speed)
+
+        # Ballast (Empty Sailing) Cost
+        stops = vessel.schedule.get_simple_schedule()
+        if len(stops) > 0:
+            relDist = self.headquarters.get_network_distance(stops[-1][1].destination_port, trade.origin_port)
+        else:
+            relDist = self.headquarters.get_network_distance(vessel.location, trade.origin_port)
+        relTime = vessel.get_travel_time(relDist)
+        ballFuel = vessel.get_ballast_consumption(relTime, vessel.speed)
+
+        # Idle Cost (Waiting for time windows)
+        workTime = loading_time + loading_time + sailTime + relTime
+        copySchedule = vessel.schedule.copy()
+        copySchedule.add_transportation(trade)
+        totalAddedTime = copySchedule.completion_time() - vessel.schedule.completion_time()
+        waitTime = max(0, totalAddedTime - workTime)
+        idleFuel = vessel.get_idle_consumption(waitTime)
+
+        # Sum of all operational costs
+        shipCost = loadFuel + ladenFuel + ballFuel + idleFuel
+        return shipCost
 
     def calculate_bid(self, trade, estimated_cost):
         """
         Determine an appropriate auction bid.
-
-        Consider:
-        - Reverse second-price auction rules
-        - Incremental costs
-        - Risks from simultaneously winning cargoes
         """
-        raise NotImplementedError
-
-
-
+        if estimated_cost is None or estimated_cost == float('inf'):
+            print(f"DEBUG: Skipping bid for {trade.cargo_type} because cost is {estimated_cost}")
+            return None
+            
+        profit_factor = 1.2
+        bid_amount = estimated_cost * profit_factor
+        
+        print(f"DEBUG: Placing bid of {bid_amount} (Cost: {estimated_cost})")
+        return bid_amount
    
     # ========================================================
     # DEVELOPER 3 — SPRINT 1
@@ -471,13 +529,6 @@ class Company12(TradingCompany):
     # ==============================================
     # DEVELOPER 4 — MABLE INTEGRATION
     # ==============================================
-
-    def __init__(self, fleet, name):
-        super().__init__(fleet, name)
-        self.future_trades = []
-        self.next_auction_time = None
-        self.future_opportunity_scores = {}
-        self.auction_history = []
 
     def pre_inform(self, trades, time):
         """
