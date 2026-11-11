@@ -109,7 +109,7 @@ class Company12(TradingCompany):
 
         return best_vessel    
 
-    # ==============================================
+        # ==============================================
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
 
@@ -123,7 +123,6 @@ class Company12(TradingCompany):
         current_port = vessel.location  # Check ship start
         current_load = 0  # Check oil in ship
         total_fuel = 0.0
-        active_time = 0.0
 
         for action, trade_item in stops:
             if action == "PICK_UP":
@@ -133,15 +132,16 @@ class Company12(TradingCompany):
 
             sailDist = self.headquarters.get_network_distance(current_port, target_port)
             sailTime = vessel.get_travel_time(sailDist)
-            active_time += sailTime
 
             if current_load == 0:
-                total_fuel += vessel.get_ballast_consumption(sailTime, vessel.speed)
+                # Discount ballast share so repositioning doesn't price us out of auctions
+                total_fuel += 0.3 * vessel.get_ballast_consumption(
+                    sailTime, vessel.speed
+                )
             else:
                 total_fuel += vessel.get_laden_consumption(sailTime, vessel.speed)
 
             op_time = vessel.get_loading_time(trade_item.cargo_type, trade_item.amount)
-            active_time += op_time
 
             if action == "PICK_UP":
                 total_fuel += vessel.get_loading_consumption(op_time)
@@ -152,24 +152,16 @@ class Company12(TradingCompany):
 
             current_port = target_port
 
-        wait_time = max(0.0, schedule.completion_time() - active_time)
-        total_fuel += vessel.get_idle_consumption(wait_time)
         return total_fuel
 
-    # Sprint 1
+    # Sprint 1 & 2
     def estimate_transport_cost(
         self, trade, vessel, new_schedule=None, old_schedule=None
     ):
         """
         Estimate cargo transportation costs.
-
-        Consider:
-        - Loading and unloading
-        - Loaded sailing
-        - Empty repositioning
-        - Additional scheduling costs
         """
-        # Loading Fuel Cost
+        # Loading & Unloading Fuel Cost
         loading_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
         loadFuel = vessel.get_loading_consumption(
             loading_time
@@ -182,7 +174,7 @@ class Company12(TradingCompany):
         sailTime = vessel.get_travel_time(sailDist)
         ladenFuel = vessel.get_laden_consumption(sailTime, vessel.speed)
 
-        # Ballast time (Schedule for changing vessel location start if it is from previous trade)
+        # Ballast time from last scheduled port (or current location)
         stops = vessel.schedule.get_simple_schedule()
         if len(stops) > 0:
             relDist = self.headquarters.get_network_distance(
@@ -195,51 +187,31 @@ class Company12(TradingCompany):
         relTime = vessel.get_travel_time(relDist)
         ballFuel = vessel.get_ballast_consumption(relTime, vessel.speed)
 
-        # Additional Scheduling costs
-        # MABLE's .completion_time() already calculates port waiting times automatically
+        shipCost = loadFuel + ladenFuel + (0.3 * ballFuel)
 
-        # Calculate Working time
-        workTime = loading_time + loading_time + sailTime + relTime
-        copySchedule = vessel.schedule.copy()
-        copySchedule.add_transportation(trade)
-        totalAddedTime = (
-            copySchedule.completion_time() - vessel.schedule.completion_time()
-        )
-        waitTime = max(0, totalAddedTime - workTime)
-        idleFuel = vessel.get_idle_consumption(waitTime)
-
-        shipCost = loadFuel + ladenFuel + ballFuel + idleFuel  # Sum of costs
-
-        if old_schedule == None:
+        if old_schedule is None:
             old_schedule = vessel.schedule
 
-        if new_schedule == None:
-            new_schedule = self.find_best_trade_insertion(
-                old_schedule, trade
-            )  # uses Julious's Function
+        if new_schedule is None:
+            new_schedule = self.find_best_trade_insertion(old_schedule, trade)
 
-        if new_schedule != None:
+        if new_schedule is not None:
             old_cost = self.calculate_schedule_cost(vessel, old_schedule)
             new_cost = self.calculate_schedule_cost(vessel, new_schedule)
             marginal_cost = new_cost - old_cost
-            return max(loadFuel, marginal_cost)
+            return max(loadFuel + ladenFuel, marginal_cost)
 
         return shipCost
 
     def calculate_bid(self, trade, estimated_cost):
         """
         Determine an appropriate auction bid.
-
-        Consider:
-        - Reverse second-price auction rules
-        - Incremental costs
-        - Risks from simultaneously winning cargoes
         """
-        base_factor = 1.15  # This can be tuned or changed as needed
-        risk_buffer = 0.10  # Extra buffer in case multiple simultaneous wins alter the ship's route
+        base_factor = 1.15
+        risk_buffer = 0.05
         profit_factor = base_factor + risk_buffer
         bid_amount = estimated_cost * profit_factor
-        return bid_amount  # Changed to Work with Saiid's inform(method)
+        return bid_amount
 
     # ========================================================
     # DEVELOPER 3 — SPRINT 1
