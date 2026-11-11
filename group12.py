@@ -1,31 +1,36 @@
-
 # ==================================================
 # COMP6203 INTELLIGENT AGENTS — GROUP N
 # MABLE MARITIME SHIPPING AGENT
 # ==================================================
 
+import logging
 from collections import Counter
 from time import monotonic
 
 from mable.simulation_space.universe import OnJourney
+
 from mable.cargo_bidding import TradingCompany
+from mable.examples import environment, fleets, shipping  # noqa: F401
+from mable.transport_operation import Bid, ScheduleProposal  # noqa: F401
+
+
+trace = logging.getLogger("group12.auction")
 
 
 class Company12(TradingCompany):
     def __init__(self, name, vessels, cargoes):
-        #intialising the parent TradingCompany class
-        super () .__init__(fleet, name)
-
+        # intialising the parent TradingCompany class
+        super().__init__(fleet, name)
 
     # ==============================================
     # DEVELOPER 1 — VESSEL SCHEDULING
     # ==============================================
 
     def find_feasible_schedules(self, trades):
-        """ this function recieve all the availbale tradeds and then: 
+        """this function recieve all the availbale tradeds and then:
         1. loop over our fleet of vessels.
         2. check the current vessel schedule and take a copy of it.
-        3. add the new trade to the copied schedule and try to verify the coming trade with current vessel schedule. 
+        3. add the new trade to the copied schedule and try to verify the coming trade with current vessel schedule.
         4. if works? add the vessel to the list of available vessels for that trade.
         5. return a dictionary of all trades and their available vessels.
         """
@@ -56,58 +61,132 @@ class Company12(TradingCompany):
         # return the dictionary of all trades and their available vessels.
         return feasible_trades
 
-    
-           
-
     def select_best_vessel(self, trade):
-        # this function will recieve the output of the find_feasible_schedules function and identify the best vessel 
+        # this function will recieve the output of the find_feasible_schedules function and identify the best vessel
         # for this trade.
-        # 
-        #  
+        #
+        #
         """
         Compare available vessels for a cargo.
         """
-        #1. get all vessels that can take this trade.
+        # 1. get all vessels that can take this trade.
         feasible_vessels = self.find_feasible_schedules([trade])
 
-        #2. check if there are vessels that can take this trade, if not return None.
+        # 2. check if there are vessels that can take this trade, if not return None.
         available_vessels = feasible_vessels.get(trade, [])
         if available_vessels:
             return available_vessels[0]
 
         return None
 
-
     # ==============================================
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
 
-    def estimate_transport_cost(self, trade, vessel):
+    # Sprint 2
+    def calculate_schedule_cost(self, vessel, schedule):
+        stops = schedule.get_simple_schedule()
+
+        if len(stops) == 0:
+            return 0.0
+
+        current_port = vessel.location  # Check ship start
+        current_load = 0  # Check oil in ship
+        total_fuel = 0.0
+
+        for action, trade_item in stops:
+            if action == "PICK_UP":
+                target_port = trade_item.origin_port
+            else:
+                target_port = trade_item.destination_port
+
+            sailDist = self.headquarters.get_network_distance(current_port, target_port)
+            sailTime = vessel.get_travel_time(sailDist)
+
+            if current_load == 0:
+                # Discount ballast share so repositioning doesn't price us out of auctions
+                total_fuel += 0.3 * vessel.get_ballast_consumption(
+                    sailTime, vessel.speed
+                )
+            else:
+                total_fuel += vessel.get_laden_consumption(sailTime, vessel.speed)
+
+            op_time = vessel.get_loading_time(trade_item.cargo_type, trade_item.amount)
+
+            if action == "PICK_UP":
+                total_fuel += vessel.get_loading_consumption(op_time)
+                current_load += trade_item.amount
+            else:
+                total_fuel += vessel.get_unloading_consumption(op_time)
+                current_load -= trade_item.amount
+
+            current_port = target_port
+
+        return total_fuel
+
+    # Sprint 1 & 2
+    def estimate_transport_cost(
+        self, trade, vessel, new_schedule=None, old_schedule=None
+    ):
         """
         Estimate cargo transportation costs.
-
-        Consider:
-        - Loading and unloading
-        - Loaded sailing
-        - Empty repositioning
-        - Additional scheduling costs
         """
-        raise NotImplementedError
+        # Loading & Unloading Fuel Cost
+        loading_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
+        loadFuel = vessel.get_loading_consumption(
+            loading_time
+        ) + vessel.get_unloading_consumption(loading_time)
+
+        # Loaded Sailing
+        sailDist = self.headquarters.get_network_distance(
+            trade.origin_port, trade.destination_port
+        )
+        sailTime = vessel.get_travel_time(sailDist)
+        ladenFuel = vessel.get_laden_consumption(sailTime, vessel.speed)
+
+        # Ballast time from last scheduled port (or current location)
+        stops = vessel.schedule.get_simple_schedule()
+        if len(stops) > 0:
+            relDist = self.headquarters.get_network_distance(
+                stops[-1][1].destination_port, trade.origin_port
+            )
+        else:
+            relDist = self.headquarters.get_network_distance(
+                vessel.location, trade.origin_port
+            )
+        relTime = vessel.get_travel_time(relDist)
+        ballFuel = vessel.get_ballast_consumption(relTime, vessel.speed)
+
+        shipCost = loadFuel + ladenFuel + (0.3 * ballFuel)
+
+        if old_schedule is None:
+            old_schedule = vessel.schedule
+
+        if new_schedule is None:
+            new_schedule = self.find_best_trade_insertion(old_schedule, trade)
+
+        if new_schedule is not None:
+            old_cost = self.calculate_schedule_cost(vessel, old_schedule)
+            new_cost = self.calculate_schedule_cost(vessel, new_schedule)
+            marginal_cost = new_cost - old_cost
+            trace.debug("COST vessel=%s handling=%.2f laden=%.2f ballast=%.2f marginal=%.2f trade=%s",
+                        vessel.name, loadFuel, ladenFuel, ballFuel, marginal_cost, trade)
+            return max(loadFuel + ladenFuel, marginal_cost)
+
+        trace.debug("COST fallback vessel=%s ballast=%.2f estimate=%.2f trade=%s", vessel.name, ballFuel, shipCost, trade)
+        return shipCost
 
     def calculate_bid(self, trade, estimated_cost):
         """
         Determine an appropriate auction bid.
-
-        Consider:
-        - Reverse second-price auction rules
-        - Incremental costs
-        - Risks from simultaneously winning cargoes
         """
-        raise NotImplementedError
+        base_factor = 1.15
+        risk_buffer = 0.05
+        profit_factor = base_factor + risk_buffer
+        bid_amount = estimated_cost * profit_factor
+        trace.debug("PRICE markup=%.2f estimate=%.2f bid=%.2f trade=%s", profit_factor, estimated_cost, bid_amount, trade)
+        return bid_amount
 
-
-
-   
     # ========================================================
     # DEVELOPER 3 — SPRINT 1
     # EXHAUSTIVE CARGO INSERTION SEARCH
@@ -151,15 +230,9 @@ class Company12(TradingCompany):
 
             return list(slot_sequence)
 
-        except (AttributeError, TypeError,
-                ValueError, RuntimeError) as fault:
-
-            log.warning(
-                "Dev3: insertion points unavailable: %s",
-                fault
-            )
+        except (AttributeError, TypeError, ValueError, RuntimeError) as fault:
+            log.warning("Dev3: insertion points unavailable: %s", fault)
             return None
-
 
     def _ordered_slot_pairs(self, slot_sequence):
         """
@@ -179,23 +252,12 @@ class Company12(TradingCompany):
         one at a time rather than stored in memory.
         """
 
-        for pickup_order, loading_slot in enumerate(
-            slot_sequence
-        ):
-
-            for unloading_slot in slot_sequence[
-                pickup_order:
-            ]:
-
+        for pickup_order, loading_slot in enumerate(slot_sequence):
+            for unloading_slot in slot_sequence[pickup_order:]:
                 yield loading_slot, unloading_slot
 
-
     def _attempt_placement(
-        self,
-        original_route,
-        shipment,
-        loading_slot,
-        unloading_slot
+        self, original_route, shipment, loading_slot, unloading_slot
     ):
         """
         this attempts a single pickup/drop-off insertion.
@@ -214,11 +276,7 @@ class Company12(TradingCompany):
             route_variant = original_route.copy()
 
             # MABLE Lab 2 uses positional arguments.
-            route_variant.add_transportation(
-                shipment,
-                loading_slot,
-                unloading_slot
-            )
+            route_variant.add_transportation(shipment, loading_slot, unloading_slot)
 
             # Check both timing and cargo constraints.
             if not route_variant.verify_schedule():
@@ -226,17 +284,16 @@ class Company12(TradingCompany):
 
             return route_variant
 
-        except (AttributeError, TypeError,
-                ValueError, RuntimeError,
-                IndexError) as fault:
-
-            log.debug(
-                "Dev3: insertion rejected: %s",
-                fault
-            )
+        except (
+            AttributeError,
+            TypeError,
+            ValueError,
+            RuntimeError,
+            IndexError,
+        ) as fault:
+            log.debug("Dev3: insertion rejected: %s", fault)
 
             return None
-
 
     def _finish_time(self, route_variant):
         """
@@ -252,27 +309,17 @@ class Company12(TradingCompany):
         import math
 
         try:
-            completion_value = float(
-                route_variant.completion_time()
-            )
+            completion_value = float(route_variant.completion_time())
 
-            if (math.isfinite(completion_value)
-                    and completion_value >= 0):
+            if math.isfinite(completion_value) and completion_value >= 0:
                 return completion_value
 
-        except (AttributeError, TypeError,
-                ValueError, RuntimeError,
-                OverflowError):
+        except (AttributeError, TypeError, ValueError, RuntimeError, OverflowError):
             pass
 
         return None
 
-
-    def _append_as_fallback(
-        self,
-        original_route,
-        shipment
-    ):
+    def _append_as_fallback(self, original_route, shipment):
         """
         try the original simple scheduling strategy.
 
@@ -297,47 +344,37 @@ class Company12(TradingCompany):
             if backup_route.verify_schedule():
                 return backup_route
 
-        except (AttributeError, TypeError,
-                ValueError, RuntimeError) as fault:
-
-            log.debug(
-                "Dev3: append fallback failed: %s",
-                fault
-            )
+        except (AttributeError, TypeError, ValueError, RuntimeError) as fault:
+            log.debug("Dev3: append fallback failed: %s", fault)
 
         return None
 
-
-    def find_best_trade_insertion(
-        self,
-        vessel_schedule,
-        cargo
-    ):
+    def find_best_trade_insertion(self, vessel_schedule, cargo):
         """
-       main sprint 1 optimisation function.
+        main sprint 1 optimisation function.
 
-        Inputs:
-            vessel_schedule:
-                Current or proposed MABLE Schedule.
+         Inputs:
+             vessel_schedule:
+                 Current or proposed MABLE Schedule.
 
-            cargo:
-                The new TimeWindowTrade to insert.
+             cargo:
+                 The new TimeWindowTrade to insert.
 
-        Algorithm:
-            1. Obtain all insertion points.
-            2. Generate all ordered pickup/drop pairs.
-            3. Make a fresh schedule copy for each pair.
-            4. Attempt insertion and verify feasibility.
-            5. Compare completion times.
-            6. Keep the shortest feasible schedule.
-            7. If no insertion works, try appending.
+         Algorithm:
+             1. Obtain all insertion points.
+             2. Generate all ordered pickup/drop pairs.
+             3. Make a fresh schedule copy for each pair.
+             4. Attempt insertion and verify feasibility.
+             5. Compare completion times.
+             6. Keep the shortest feasible schedule.
+             7. If no insertion works, try appending.
 
-        this returns:
-            Best feasible schedule or None.
+         this returns:
+             Best feasible schedule or None.
 
-        important:
-            this method does not update MABLE's real
-            vessel schedules or call apply_schedules().
+         important:
+             this method does not update MABLE's real
+             vessel schedules or call apply_schedules().
         """
         import logging
 
@@ -353,9 +390,7 @@ class Company12(TradingCompany):
         # Stage 1: Get insertion locations.
         # ----------------------------------------------
 
-        available_slots = self._collect_slots(
-            vessel_schedule
-        )
+        available_slots = self._collect_slots(vessel_schedule)
 
         # Missing insertion information should not
         # prevent the normal append fallback.
@@ -366,17 +401,11 @@ class Company12(TradingCompany):
         # Stage 2: Exhaustive insertion search.
         # ----------------------------------------------
 
-        for loading_slot, unloading_slot in (
-            self._ordered_slot_pairs(available_slots)
-        ):
-
+        for loading_slot, unloading_slot in self._ordered_slot_pairs(available_slots):
             combinations_checked += 1
 
             proposed_variant = self._attempt_placement(
-                vessel_schedule,
-                cargo,
-                loading_slot,
-                unloading_slot
+                vessel_schedule, cargo, loading_slot, unloading_slot
             )
 
             if proposed_variant is None:
@@ -389,9 +418,7 @@ class Company12(TradingCompany):
             if preferred_route is None:
                 preferred_route = proposed_variant
 
-            estimated_duration = self._finish_time(
-                proposed_variant
-            )
+            estimated_duration = self._finish_time(proposed_variant)
 
             if estimated_duration is None:
                 continue
@@ -399,7 +426,6 @@ class Company12(TradingCompany):
             # the shortest valid schedule becomes
             # the current best option.
             if estimated_duration < lowest_duration:
-
                 lowest_duration = estimated_duration
                 preferred_route = proposed_variant
 
@@ -408,35 +434,26 @@ class Company12(TradingCompany):
         # ----------------------------------------------
 
         if preferred_route is None:
-
-            preferred_route = self._append_as_fallback(
-                vessel_schedule,
-                cargo
-            )
+            preferred_route = self._append_as_fallback(vessel_schedule, cargo)
 
             if preferred_route is not None:
-                log.debug(
-                    "Dev3: used append fallback"
-                )
+                log.debug("Dev3: used append fallback")
 
         # ----------------------------------------------
         # Stage 4: Debug information.
         # ----------------------------------------------
 
         log.debug(
-            "Dev3: checked=%d, feasible=%d, "
-            "schedule_found=%s",
+            "Dev3: checked=%d, feasible=%d, schedule_found=%s",
             combinations_checked,
             feasible_routes_found,
-            preferred_route is not None
+            preferred_route is not None,
         )
 
         return preferred_route
 
-
     # ========================================================
-    # DEVELOPER 3 - SPRINT 2
-    # CHEAPEST FEASIBLE FLEET PLAN AFTER THE AUCTION
+    # COMPATIBILITY WITH DEVELOPER 4
     # ========================================================
 
     def estimate_remaining_route_fuel_cost(self, vessel, candidateSchedule, routeDistanceCache):
@@ -565,8 +582,10 @@ class Company12(TradingCompany):
                 cheapestCompletePlan = alternativeFleetPlan
                 lowestFleetFuelCost = alternativeFuelCost  # Future trials must beat this plan.
 
+        trace.info("OPTIMISE complete_baseline=%s replaced=%s estimated_cost=%.2f",
+                   scheduledDeliveries == requiredDeliveries,
+                   cheapestCompletePlan is not proposed_schedules, lowestFleetFuelCost)
         return cheapestCompletePlan
-
 
 
 
@@ -582,7 +601,6 @@ class Company12(TradingCompany):
         """
 
         return {}
-
 
     # ==============================================
     # DEVELOPER 4 — MABLE INTEGRATION
@@ -605,12 +623,15 @@ class Company12(TradingCompany):
         self.future_trades = trades
         self.next_auction_time = time
 
-        # Import from evaluate_future_trades the scores of future ports. 
-        try: 
+        # Import from evaluate_future_trades the scores of future ports.
+        try:
             self.future_opportunity_scores = self.evaluate_future_trades(trades)
-        except NotImplementedError: 
-            # safe fallback if the code in methods optimise_routes and evaluate_future_trades is not complete. 
+        except NotImplementedError:
+            # safe fallback if the code in methods optimise_routes and evaluate_future_trades is not complete.
             self.future_opportunity_scores = {}
+
+        trace.info("LOOKAHEAD next_auction=%s offered=%d scores=%d",
+                   time, len(trades), len(self.future_opportunity_scores))
 
     def inform(self, trades, *args, **kwargs):
         """
@@ -624,34 +645,41 @@ class Company12(TradingCompany):
 
         Return the bids expected by MABLE.
         """
-        bids = [] 
-        
-        # Get all feasible vessel schedules for the auction trades. 
-        try: 
+        bids = []
+
+        # Get all feasible vessel schedules for the auction trades.
+        try:
             feasible_schedules = self.find_feasible_schedules(trades)
-        except NotImplementedError: 
+        except NotImplementedError:
             feasible_schedules = {}
 
         # Looping through each trade up for auction
-        for trade in trades: 
-            try: 
+        for trade in trades:
+            try:
                 # pick the best vessel for this trade from select_best_vessel
                 best_vessel = self.select_best_vessel(trade)
-                if best_vessel is None: 
+                if best_vessel is None:
+                    trace.debug("SKIP no feasible vessel trade=%s", trade)
                     continue
 
                 # Estimating the fuel and operating cost for that vessel
                 estimated_cost = self.estimate_transport_cost(trade, best_vessel)
-                
-                # calculate the final auction bid price 
+
+                # calculate the final auction bid price
                 bid_amount = self.calculate_bid(trade, estimated_cost)
 
                 # Create MABLE's to the Bid Object
                 if bid_amount is not None and bid_amount >= 0:
                     bids.append(Bid(amount=bid_amount, trade=trade))
-            except NotImplementedError: 
-                 continue 
+                    trace.debug("BID vessel=%s estimate=%.2f bid=%.2f trade=%s",
+                                best_vessel.name, estimated_cost, bid_amount, trade)
+                else:
+                    trace.debug("SKIP invalid bid=%s trade=%s", bid_amount, trade)
+            except NotImplementedError:
+                trace.debug("SKIP missing bidding implementation trade=%s", trade)
+                continue
 
+        trace.info("BIDDING offered=%d submitted=%d", len(trades), len(bids))
         return bids
 
     def receive(self, contracts, auction_ledger=None, *args, **kwargs):
@@ -661,17 +689,20 @@ class Company12(TradingCompany):
         Coordinate verified vessel schedules
         and update the agent's commitments.
         """
-        # saving auction outcomes so openent bids can be analysed later. 
-        if auction_ledger is not None: 
+        # saving auction outcomes so openent bids can be analysed later.
+        if auction_ledger is not None:
             self.auction_history.append(auction_ledger)
-        
-        # extracting the trade objects from the won contracts. 
+
+        # extracting the trade objects from the won contracts.
         won_trades = [contract.trade for contract in contracts]
-        if not won_trades: 
+        trace.info("AWARDS won=%d", len(won_trades))
+        for contract in contracts:
+            trace.debug("AWARD payment=%.2f trade=%s", contract.payment, contract.trade)
+        if not won_trades:
             return
-        
+
         # assinging the each won trade to a valid vessel schedule
-       
+
         # Assign each won trade to a valid vessel schedule
         proposed_schedules = {}
 
@@ -681,34 +712,41 @@ class Company12(TradingCompany):
             for vessel in self.fleet:
                 # Check whether this vessel already has an
                 # updated schedule from the current auction.
-                current_schedule = proposed_schedules.get(
-                    vessel,
-                    vessel.schedule
-                )
+                current_schedule = proposed_schedules.get(vessel, vessel.schedule)
 
                 # Developer 3: Check all valid insertion
                 # positions instead of simply appending.
-                new_schedule = self.find_best_trade_insertion(
-                    current_schedule,
-                    trade
-                )
+                new_schedule = self.find_best_trade_insertion(current_schedule, trade)
 
                 # Store the new schedule if MABLE verified it.
                 if new_schedule is not None:
                     proposed_schedules[vessel] = new_schedule
+                    trace.debug("FIRST FIT vessel=%s trade=%s", vessel.name, trade)
                     is_assigned = True
                     break
 
             if not is_assigned:
-                print(f"WARNING: Could not assign trade {trade}")
+                trace.debug("FIRST FIT unassigned trade=%s", trade)
 
-
-        # Dev 3 Sprint 2 compares the first-fit plan with cheaper ways to carry the wins. 
-        try: 
+        # Passing the proposed schedule to the route optimiser
+        try:
             final_schedules = self.optimise_routes(proposed_schedules, won_trades)
         except NotImplementedError:
             final_schedules = proposed_schedules
 
+        finalVesselByTrade = {
+            trade: vessel for vessel, schedule in final_schedules.items()
+            for trade in schedule.get_scheduled_trades()
+        }
+        for contract in contracts:
+            vessel = finalVesselByTrade.get(contract.trade)
+            if vessel is None:
+                trace.warning("FINAL PLAN unassigned payment=%.2f trade=%s", contract.payment, contract.trade)
+            else:
+                trace.debug("FINAL PLAN vessel=%s payment=%.2f trade=%s",
+                            vessel.name, contract.payment, contract.trade)
+
         # Commit the verified schedules into MABLE
-        if final_schedules: 
-            rejected_trades = self.apply_schedules(final_schedules)
+        if final_schedules:
+            self.apply_schedules(final_schedules)
+            trace.info("APPLY submitted=%d vessel schedules", len(final_schedules))
