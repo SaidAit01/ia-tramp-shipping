@@ -62,22 +62,26 @@ class Company12(TradingCompany):
         return feasible_trades
 
     def select_best_vessel(self, trade):
-        # this function will recieve the output of the find_feasible_schedules function and identify the best vessel
-        # for this trade.
-        #
-        #
-        """
-        Compare available vessels for a cargo.
-        """
-        # 1. get all vessels that can take this trade.
-        feasible_vessels = self.find_feasible_schedules([trade])
+        """Return the cheapest feasible vessel for a single trade."""
+        selection = self.find_lowest_cost_insertion(trade, {})
+        return selection[0] if selection is not None else None
 
-        # 2. check if there are vessels that can take this trade, if not return None.
-        available_vessels = feasible_vessels.get(trade, [])
-        if available_vessels:
-            return available_vessels[0]
-
-        return None
+    def find_lowest_cost_insertion(self, trade, tentative_schedules):
+        """Compare feasible insertions using the current auction draft for each vessel."""
+        best_option = None
+        lowest_cost = float("inf")
+        for vessel in self.fleet:
+            if trade.cargo_type not in vessel.loadable_cargo_types():
+                continue
+            current_schedule = tentative_schedules.get(vessel, vessel.schedule)
+            candidate_schedule = self.find_best_trade_insertion(current_schedule, trade)
+            if candidate_schedule is None:
+                continue
+            cost = self.estimate_transport_cost(trade, vessel, candidate_schedule, current_schedule)
+            if cost < lowest_cost:
+                lowest_cost = cost
+                best_option = vessel, candidate_schedule, cost
+        return best_option
 
     # ==============================================
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
@@ -646,38 +650,22 @@ class Company12(TradingCompany):
         Return the bids expected by MABLE.
         """
         bids = []
-
-        # Get all feasible vessel schedules for the auction trades.
-        try:
-            feasible_schedules = self.find_feasible_schedules(trades)
-        except NotImplementedError:
-            feasible_schedules = {}
-
-        # Looping through each trade up for auction
+        tentative_schedules = {}  # Each bid checks the ship's latest draft for this auction.
         for trade in trades:
-            try:
-                # pick the best vessel for this trade from select_best_vessel
-                best_vessel = self.select_best_vessel(trade)
-                if best_vessel is None:
-                    trace.debug("SKIP no feasible vessel trade=%s", trade)
-                    continue
-
-                # Estimating the fuel and operating cost for that vessel
-                estimated_cost = self.estimate_transport_cost(trade, best_vessel)
-
-                # calculate the final auction bid price
-                bid_amount = self.calculate_bid(trade, estimated_cost)
-
-                # Create MABLE's to the Bid Object
-                if bid_amount is not None and bid_amount >= 0:
-                    bids.append(Bid(amount=bid_amount, trade=trade))
-                    trace.debug("BID vessel=%s estimate=%.2f bid=%.2f trade=%s",
-                                best_vessel.name, estimated_cost, bid_amount, trade)
-                else:
-                    trace.debug("SKIP invalid bid=%s trade=%s", bid_amount, trade)
-            except NotImplementedError:
-                trace.debug("SKIP missing bidding implementation trade=%s", trade)
+            selection = self.find_lowest_cost_insertion(trade, tentative_schedules)
+            if selection is None:
+                trace.debug("SKIP no feasible vessel in auction draft trade=%s", trade)
                 continue
+
+            vessel, candidate_schedule, estimated_cost = selection
+            bid_amount = self.calculate_bid(trade, estimated_cost)
+            if bid_amount is not None and bid_amount >= 0:
+                bids.append(Bid(amount=bid_amount, trade=trade))
+                tentative_schedules[vessel] = candidate_schedule  # Only reserve time for submitted bids.
+                trace.debug("BID reserved vessel=%s estimate=%.2f bid=%.2f trade=%s",
+                            vessel.name, estimated_cost, bid_amount, trade)
+            else:
+                trace.debug("SKIP invalid bid=%s trade=%s", bid_amount, trade)
 
         trace.info("BIDDING offered=%d submitted=%d", len(trades), len(bids))
         return bids
