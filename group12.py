@@ -114,19 +114,24 @@ class Company12(TradingCompany):
 
         return best_vessel    
 
-    # ==============================================
+# ==============================================
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
 
-    # Sprint 2
+    # Sprint 2 (with OnJourney safety guard)
     def calculate_schedule_cost(self, vessel, schedule):
         stops = schedule.get_simple_schedule()
 
         if len(stops) == 0:
             return 0.0
 
-        current_port = vessel.location  # Check ship start
-        current_load = 0  # Check oil in ship
+        current_port = vessel.location
+        if isinstance(current_port, OnJourney):
+            current_port = current_port.destination
+
+        current_load = sum(
+            vessel.current_load(c_type) for c_type in vessel.loadable_cargo_types()
+        )
         total_fuel = 0.0
 
         for action, trade_item in stops:
@@ -138,7 +143,7 @@ class Company12(TradingCompany):
             sailDist = self.headquarters.get_network_distance(current_port, target_port)
             sailTime = vessel.get_travel_time(sailDist)
 
-            if current_load == 0:
+            if current_load <= 1e-9:
                 # Discount ballast share so repositioning doesn't price us out of auctions
                 total_fuel += 0.3 * vessel.get_ballast_consumption(
                     sailTime, vessel.speed
@@ -164,7 +169,7 @@ class Company12(TradingCompany):
         self, trade, vessel, new_schedule=None, old_schedule=None
     ):
         """
-        Estimate cargo transportation costs.
+        Estimate cargo transportation costs (marginal cost with standalone fallback).
         """
         # Loading & Unloading Fuel Cost
         loading_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
@@ -182,13 +187,15 @@ class Company12(TradingCompany):
         # Ballast time from last scheduled port (or current location)
         stops = vessel.schedule.get_simple_schedule()
         if len(stops) > 0:
-            relDist = self.headquarters.get_network_distance(
-                stops[-1][1].destination_port, trade.origin_port
-            )
+            start_port = stops[-1][1].destination_port
         else:
-            relDist = self.headquarters.get_network_distance(
-                vessel.location, trade.origin_port
-            )
+            start_port = vessel.location
+            if isinstance(start_port, OnJourney):
+                start_port = start_port.destination
+
+        relDist = self.headquarters.get_network_distance(
+            start_port, trade.origin_port
+        )
         relTime = vessel.get_travel_time(relDist)
         ballFuel = vessel.get_ballast_consumption(relTime, vessel.speed)
 
@@ -208,13 +215,71 @@ class Company12(TradingCompany):
 
         return shipCost
 
+    # Sprint 3 — Dynamic Bidding with Auction History & Future Port Discounts
     def calculate_bid(self, trade, estimated_cost):
         """
-        Determine an appropriate auction bid.
+        Determine an appropriate auction bid using:
+        1. Base margin + multi-cargo risk buffer
+        2. Dynamic adjustment from competitor winning prices (self.auction_history)
+        3. Discount for trades ending at high-value future ports (self.future_opportunity_scores)
         """
+        if estimated_cost is None or estimated_cost <= 0:
+            return None
+
         base_factor = 1.15
         risk_buffer = 0.05
-        profit_factor = base_factor + risk_buffer
+        profit_factor = base_factor + risk_buffer  # Default: 1.20
+
+        # 1. Dynamic adjustment using recent auction_ledger history
+        if self.auction_history and self.fleet:
+            ref_vessel = self.fleet[0]
+            comp_factors = []
+
+            # Inspect up to the last 3 auction rounds
+            for ledger in self.auction_history[-3:]:
+                if not isinstance(ledger, dict):
+                    continue
+                for comp_name, won_contracts in ledger.items():
+                    if comp_name == self.name:
+                        continue
+                    for contract in won_contracts:
+                        c_trade = contract.trade
+                        load_t = ref_vessel.get_loading_time(
+                            c_trade.cargo_type, c_trade.amount
+                        )
+                        load_c = ref_vessel.get_loading_consumption(
+                            load_t
+                        ) + ref_vessel.get_unloading_consumption(load_t)
+                        dist = self.headquarters.get_network_distance(
+                            c_trade.origin_port, c_trade.destination_port
+                        )
+                        sail_t = ref_vessel.get_travel_time(dist)
+                        laden_c = ref_vessel.get_laden_consumption(
+                            sail_t, ref_vessel.speed
+                        )
+                        ref_cost = load_c + laden_c
+
+                        if ref_cost > 0:
+                            observed_factor = contract.payment / ref_cost
+                            if 1.0 <= observed_factor <= 3.0:
+                                comp_factors.append(observed_factor)
+
+            if comp_factors:
+                min_comp_factor = min(comp_factors)
+                # Undercut the lowest winning competitor slightly, clamped safely
+                profit_factor = max(1.10, min(1.45, min_comp_factor - 0.05))
+
+        # 2. Discount bids going to high-value future ports (from Dev 3's evaluate_future_trades)
+        if self.future_opportunity_scores:
+            max_volume = max(self.future_opportunity_scores.values(), default=0.0)
+            dest_volume = self.future_opportunity_scores.get(
+                trade.destination_port, 0.0
+            )
+            if max_volume > 0 and dest_volume > 0:
+                port_ratio = dest_volume / max_volume  # 0.0 to 1.0
+                future_discount = 0.10 * port_ratio  # Up to 10% discount for top port
+                profit_factor = max(1.05, profit_factor - future_discount)
+
         bid_amount = estimated_cost * profit_factor
         return bid_amount
 
