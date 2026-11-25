@@ -1,0 +1,40 @@
+{
+  "seed": 8,
+  "fleet": "small",
+  "opponents": "lab",
+  "trades_per_auction": 5,
+  "our_revenue": 12314.288092792596,
+  "our_fuel_cost": 11239.565872621564,
+  "our_penalty": 0,
+  "our_income": 1074.722220171032,
+  "our_trades_won": 7,
+  "our_rank": 1,
+  "n_companies": 3,
+  "best_income": 1074.722220171032,
+  "max_inform_s": 0.04,
+  "max_receive_s": 0.01,
+  "metrics_file": "stress_runs/small_lab_8/metrics_competition_4442544080_2026-11-24-21-28-51.json",
+  "all_companies": {
+    "Group12": {
+      "revenue": 12314.288092792596,
+      "fuel_cost": 11239.565872621564,
+      "penalty": 0,
+      "income": 1074.722220171032,
+      "trades_won": 7
+    },
+    "Arch Enemy Ltd.": {
+      "revenue": 15159.935495908947,
+      "fuel_cost": 15570.052635517895,
+      "penalty": 0,
+      "income": -410.1171396089485,
+      "trades_won": 11
+    },
+    "The Scheduler LP": {
+      "revenue": 19410.897784921297,
+      "fuel_cost": 47170.762810549044,
+      "penalty": 0,
+      "income": -27759.865025627747,
+      "trades_won": 29
+    }
+  }
+}

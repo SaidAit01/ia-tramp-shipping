@@ -1,0 +1,40 @@
+{
+  "seed": 7,
+  "fleet": "small",
+  "opponents": "aggressive",
+  "trades_per_auction": 5,
+  "our_revenue": 1159.2146209211007,
+  "our_fuel_cost": 9424.476898149753,
+  "our_penalty": 0,
+  "our_income": -8265.262277228652,
+  "our_trades_won": 2,
+  "our_rank": 2,
+  "n_companies": 3,
+  "best_income": -2320.6631124841333,
+  "max_inform_s": 0.03,
+  "max_receive_s": 0.0,
+  "metrics_file": "stress_runs/small_aggressive_7/metrics_competition_13986135120_2026-11-24-21-32-02.json",
+  "all_companies": {
+    "Group12": {
+      "revenue": 1159.2146209211007,
+      "fuel_cost": 9424.476898149753,
+      "penalty": 0,
+      "income": -8265.262277228652,
+      "trades_won": 2
+    },
+    "Arch Enemy Cheap": {
+      "revenue": 14679.615952201333,
+      "fuel_cost": 17000.279064685466,
+      "penalty": 0,
+      "income": -2320.6631124841333,
+      "trades_won": 13
+    },
+    "Scheduler Cheap": {
+      "revenue": 17595.827431035275,
+      "fuel_cost": 26966.618844346125,
+      "penalty": 0,
+      "income": -9370.79141331085,
+      "trades_won": 28
+    }
+  }
+}
