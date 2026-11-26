@@ -786,6 +786,7 @@ class Company12(TradingCompany):
         self.auction_bid_trace = {}
         self.my_last_bids = {}
         self.planned_vessel = {}
+        self.bid_order = {}
         self.auction_distance_cache = {}
 
         try:
@@ -849,6 +850,7 @@ class Company12(TradingCompany):
                 key = self.trade_key(trade)
                 self.my_last_bids[key] = bid_amount
                 self.planned_vessel[key] = vessel
+                self.bid_order[key] = len(self.bid_order)
                 self.auction_bid_trace[trade] = (vessel, estimated_cost, bid_amount)
                 trace.debug("DEV2 BID reserved vessel=%s estimate=%.2f bid=%.2f markup=%s trade=%s",
                             vessel.name, estimated_cost, bid_amount,
@@ -888,6 +890,7 @@ class Company12(TradingCompany):
         self.market_records = []
         self.tentative_schedules = {}
         self.planned_vessel = {}
+        self.bid_order = {}
         self.auction_distance_cache = {}
 
     def record_auction_outcome(self, auction_ledger):
@@ -1109,16 +1112,28 @@ class Company12(TradingCompany):
 
     def _assign_won_trades(self, won_trades, deadline):
         """
-        Assign each won trade to a vessel, trying the bid-time planned vessel
-        first, then other free vessels, and en-route vessels only as a last resort.
+        Assign each won trade to a vessel in the same reservation order used in
+        inform(), trying the bid-time planned vessel first, then other free
+        vessels, and en-route vessels only as a last resort. Falls back to
+        uncapped insertion search if the 8-slot fast search cannot fit a trade.
         """
         proposed_schedules = {}
         planned_vessels = getattr(self, "planned_vessel", {}) or {}
+        bid_order = getattr(self, "bid_order", {}) or {}
         distance_cache = getattr(self, "auction_distance_cache", None)
         if distance_cache is None:
             distance_cache = {}
 
-        for trade in won_trades:
+        def _order_key(item):
+            idx, tr = item
+            try:
+                return (bid_order.get(self.trade_key(tr), float("inf")), idx)
+            except Exception:
+                return (float("inf"), idx)
+
+        ordered_won_trades = [tr for _, tr in sorted(enumerate(won_trades), key=_order_key)]
+
+        for trade in ordered_won_trades:
             is_assigned = False
 
             try:
@@ -1140,6 +1155,8 @@ class Company12(TradingCompany):
                         new_schedule, _ = self.find_cheapest_trade_insertion(
                             vessel, current_schedule, trade, distance_cache, deadline=deadline
                         )
+                        if new_schedule is None and monotonic() < deadline:
+                            new_schedule = self.find_best_trade_insertion(current_schedule, trade)
                     else:
                         new_schedule = self._append_as_fallback(current_schedule, trade)
                 except Exception:
