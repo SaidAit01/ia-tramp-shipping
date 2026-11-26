@@ -1,26 +1,44 @@
 # ==================================================
-# COMP6203 INTELLIGENT AGENTS — GROUP N
+# COMP6203 INTELLIGENT AGENTS — GROUP 12
 # MABLE MARITIME SHIPPING AGENT
 # ==================================================
 
 import logging
+import math
 from collections import Counter
 from time import monotonic
 
-from mable.simulation_space.universe import OnJourney
-
 from mable.cargo_bidding import TradingCompany
-from mable.examples import environment, fleets, shipping  # noqa: F401
-from mable.transport_operation import Bid, ScheduleProposal  # noqa: F401
+from mable.simulation_space.universe import OnJourney
+from mable.transport_operation import Bid
 
-
+_LOG = logging.getLogger(__name__)
 trace = logging.getLogger("group12.auction")
+
+# MABLE gives inform() and receive() 60 seconds each and throws the
+# result away if they run over. Stop well before that.
+INFORM_TIME_BUDGET = 45.0
+RECEIVE_TIME_BUDGET = 40.0
+# Cap insertion search to the most recent slots to avoid O(n^2) slowdowns
+# on busy multi-trade schedules while preserving route quality.
+MAX_INSERTION_SLOTS = 8
 
 
 class Company12(TradingCompany):
-    def __init__(self, name, vessels, cargoes):
-        # intialising the parent TradingCompany class
-        super().__init__(fleet, name)
+
+    @staticmethod
+    def _is_vessel_busy(vessel):
+        """
+        True if the vessel is currently mid-voyage or has active stops in its
+        schedule. Modifying a vessel's schedule while a TravelEvent is in flight
+        resets the leg start time in MABLE and causes extreme fuel spikes.
+        """
+        if isinstance(vessel.location, OnJourney):
+            return True
+        try:
+            return len(vessel.schedule.get_simple_schedule()) > 0
+        except Exception:
+            return False
 
     # ==============================================
     # DEVELOPER 1 — VESSEL SCHEDULING
@@ -79,51 +97,87 @@ class Company12(TradingCompany):
         # return the dictionary of all trades and their available vessels.
         return feasible_trades
 
-    def select_best_vessel(self, trade):
-        # this function will recieve the output of the find_feasible_schedules function and identify the best vessel
-        # for this trade.
-
+    def select_best_vessel(self, trade, deadline=None):
         """
-        Compare available vessels for a cargo.
+        Compare available free vessels for a cargo in a single pass using
+        fuel-optimal insertion search.
+
+        Returns (best_vessel, cost), or (None, None) if no vessel can
+        take the trade.
+
+        - Skips vessels currently executing an active schedule/voyage to avoid
+          mid-journey schedule interruptions.
+        - Runs ONE fuel-optimal insertion search per eligible vessel.
+        - Reserves the chosen schedule in self.tentative_schedules so vessel
+          selection and auction bidding stay consistent.
         """
-        #1. get all vessels that can take this trade.
-        feasible_vessels = self.find_feasible_schedules([trade], reset_tentative=False)
+        if not hasattr(self, "tentative_schedules"):
+            self.tentative_schedules = {}
+        distance_cache = getattr(self, "auction_distance_cache", None)
+        if distance_cache is None:
+            distance_cache = {}
 
-        # 2. check if there are vessels that can take this trade, if not return None.
-        available_vessels = feasible_vessels.get(trade, [])
-
-        if not available_vessels:
-            return None
-     
         best_vessel = None
         best_schedule = None
-        miminum_cost=float('inf')
+        minimum_cost = float("inf")
 
-        for vessel in available_vessels:
-            current_schedule = self.tentative_schedules.get(vessel,vessel.schedule.copy())
-            candidate_schedule = self.find_best_trade_insertion(current_schedule,trade)
-            if candidate_schedule is not None:
-                cost= self.estimate_transport_cost(trade,vessel,candidate_schedule,current_schedule)
-                if cost<miminum_cost:
-                    miminum_cost=cost
-                    best_vessel=vessel
-                    best_schedule=candidate_schedule
+        for vessel in self.fleet:
+            if deadline is not None and monotonic() >= deadline:
+                break
 
-        if best_vessel is not None and best_schedule is not None:
-            self.tentative_schedules[best_vessel] = best_schedule
+            if self._is_vessel_busy(vessel):
+                continue
 
-        return best_vessel    
+            try:
+                if trade.cargo_type not in vessel.loadable_cargo_types():
+                    continue
+            except Exception:
+                pass
 
-# ==============================================
+            try:
+                current_schedule = self.tentative_schedules.get(vessel, vessel.schedule)
+                candidate_schedule, added_cost = self.find_cheapest_trade_insertion(
+                    vessel, current_schedule, trade, distance_cache, deadline=deadline
+                )
+                if candidate_schedule is None:
+                    continue
+
+                op_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
+                load_floor = vessel.get_cost(
+                    vessel.get_loading_consumption(op_time)
+                    + vessel.get_unloading_consumption(op_time)
+                )
+                cost = max(load_floor, float(added_cost))
+                if not math.isfinite(cost):
+                    continue
+            except Exception:
+                _LOG.exception("select_best_vessel: vessel %s failed for trade %s", vessel, trade)
+                continue
+
+            if cost < minimum_cost:
+                minimum_cost = cost
+                best_vessel = vessel
+                best_schedule = candidate_schedule
+
+        if best_vessel is None:
+            return None, None
+
+        self.tentative_schedules[best_vessel] = best_schedule
+        return best_vessel, minimum_cost
+
+    # ==============================================
     # DEVELOPER 2 — COST ESTIMATION & BIDDING
     # ==============================================
 
-    # Sprint 2 (with OnJourney safety guard)
-    def calculate_schedule_cost(self, vessel, schedule):
+    # Sprint 2 & 3 (full ballast accounting, OnJourney guard, fuel-to-currency conversion)
+    def calculate_schedule_cost(self, vessel, schedule, distance_cache=None):
         stops = schedule.get_simple_schedule()
 
         if len(stops) == 0:
             return 0.0
+
+        if distance_cache is None:
+            distance_cache = getattr(self, "auction_distance_cache", None)
 
         current_port = vessel.location
         if isinstance(current_port, OnJourney):
@@ -140,14 +194,20 @@ class Company12(TradingCompany):
             else:
                 target_port = trade_item.destination_port
 
-            sailDist = self.headquarters.get_network_distance(current_port, target_port)
+            if distance_cache is not None:
+                leg_key = (current_port, target_port)
+                sailDist = distance_cache.get(leg_key)
+                if sailDist is None:
+                    sailDist = self.headquarters.get_network_distance(current_port, target_port)
+                    distance_cache[leg_key] = sailDist
+            else:
+                sailDist = self.headquarters.get_network_distance(current_port, target_port)
+
             sailTime = vessel.get_travel_time(sailDist)
 
             if current_load <= 1e-9:
-                # Discount ballast share so repositioning doesn't price us out of auctions
-                total_fuel += 0.3 * vessel.get_ballast_consumption(
-                    sailTime, vessel.speed
-                )
+                # Account for 100% ballast fuel to prevent winner's curse on distant pickups
+                total_fuel += vessel.get_ballast_consumption(sailTime, vessel.speed)
             else:
                 total_fuel += vessel.get_laden_consumption(sailTime, vessel.speed)
 
@@ -162,29 +222,44 @@ class Company12(TradingCompany):
 
             current_port = target_port
 
-        return total_fuel
+        # Convert tonnes of fuel to currency so bids remain accurate at any fuel price
+        return vessel.get_cost(total_fuel)
 
-    # Sprint 1 & 2
+    # Sprint 1, 2 & 3
     def estimate_transport_cost(
         self, trade, vessel, new_schedule=None, old_schedule=None
     ):
         """
-        Estimate cargo transportation costs (marginal cost with standalone fallback).
+        Estimate marginal cargo transportation cost in currency using full
+        ballast, laden, loading, and unloading fuel consumption.
         """
-        # Loading & Unloading Fuel Cost
         loading_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
-        loadFuel = vessel.get_loading_consumption(
+        load_consumption = vessel.get_loading_consumption(
             loading_time
         ) + vessel.get_unloading_consumption(loading_time)
+        load_cost = vessel.get_cost(load_consumption)
 
-        # Loaded Sailing
+        if old_schedule is None:
+            old_schedule = vessel.schedule
+
+        if new_schedule is None:
+            new_schedule, _ = self.find_cheapest_trade_insertion(
+                vessel, old_schedule, trade, getattr(self, "auction_distance_cache", None)
+            )
+
+        if new_schedule is not None:
+            old_cost = self.calculate_schedule_cost(vessel, old_schedule)
+            new_cost = self.calculate_schedule_cost(vessel, new_schedule)
+            marginal_cost = new_cost - old_cost
+            return max(load_cost, marginal_cost)
+
+        # Fallback only: standalone estimate when no schedule could be built
         sailDist = self.headquarters.get_network_distance(
             trade.origin_port, trade.destination_port
         )
         sailTime = vessel.get_travel_time(sailDist)
-        ladenFuel = vessel.get_laden_consumption(sailTime, vessel.speed)
+        laden_consumption = vessel.get_laden_consumption(sailTime, vessel.speed)
 
-        # Ballast time from last scheduled port (or current location)
         stops = vessel.schedule.get_simple_schedule()
         if len(stops) > 0:
             start_port = stops[-1][1].destination_port
@@ -197,79 +272,25 @@ class Company12(TradingCompany):
             start_port, trade.origin_port
         )
         relTime = vessel.get_travel_time(relDist)
-        ballFuel = vessel.get_ballast_consumption(relTime, vessel.speed)
+        ball_consumption = vessel.get_ballast_consumption(relTime, vessel.speed)
 
-        shipCost = loadFuel + ladenFuel + (0.3 * ballFuel)
+        return load_cost + vessel.get_cost(laden_consumption + ball_consumption)
 
-        if old_schedule is None:
-            old_schedule = vessel.schedule
-
-        if new_schedule is None:
-            new_schedule = self.find_best_trade_insertion(old_schedule, trade)
-
-        if new_schedule is not None:
-            old_cost = self.calculate_schedule_cost(vessel, old_schedule)
-            new_cost = self.calculate_schedule_cost(vessel, new_schedule)
-            marginal_cost = new_cost - old_cost
-            return max(loadFuel + ladenFuel, marginal_cost)
-
-        return shipCost
-
-    # Sprint 3 — Dynamic Bidding with Auction History & Future Port Discounts
+    # Sprint 3 — Vickrey-Optimal Bidding with Future Port Positioning Discount
     def calculate_bid(self, trade, estimated_cost):
         """
-        Determine an appropriate auction bid using:
-        1. Base margin + multi-cargo risk buffer
-        2. Dynamic adjustment from competitor winning prices (self.auction_history)
-        3. Discount for trades ending at high-value future ports (self.future_opportunity_scores)
+        Determine an appropriate bid for MABLE's reverse second-price (Vickrey) auction:
+        1. Bid close to true gross marginal fuel cost (1.05x safety margin), since
+           winning payouts are set by the second-lowest bidder and inflating bids
+           only loses profitable contracts.
+        2. Apply a modest discount (down to 1.01x) for trades ending at busy
+           next-month departure ports (self.future_opportunity_scores).
         """
-        if estimated_cost is None or estimated_cost <= 0:
+        if estimated_cost is None or not math.isfinite(estimated_cost) or estimated_cost <= 0:
             return None
 
-        base_factor = 1.15
-        risk_buffer = 0.05
-        profit_factor = base_factor + risk_buffer  # Default: 1.20
+        profit_factor = 1.05
 
-        # 1. Dynamic adjustment using recent auction_ledger history
-        if self.auction_history and self.fleet:
-            ref_vessel = self.fleet[0]
-            comp_factors = []
-
-            # Inspect up to the last 3 auction rounds
-            for ledger in self.auction_history[-3:]:
-                if not isinstance(ledger, dict):
-                    continue
-                for comp_name, won_contracts in ledger.items():
-                    if comp_name == self.name:
-                        continue
-                    for contract in won_contracts:
-                        c_trade = contract.trade
-                        load_t = ref_vessel.get_loading_time(
-                            c_trade.cargo_type, c_trade.amount
-                        )
-                        load_c = ref_vessel.get_loading_consumption(
-                            load_t
-                        ) + ref_vessel.get_unloading_consumption(load_t)
-                        dist = self.headquarters.get_network_distance(
-                            c_trade.origin_port, c_trade.destination_port
-                        )
-                        sail_t = ref_vessel.get_travel_time(dist)
-                        laden_c = ref_vessel.get_laden_consumption(
-                            sail_t, ref_vessel.speed
-                        )
-                        ref_cost = load_c + laden_c
-
-                        if ref_cost > 0:
-                            observed_factor = contract.payment / ref_cost
-                            if 1.0 <= observed_factor <= 3.0:
-                                comp_factors.append(observed_factor)
-
-            if comp_factors:
-                min_comp_factor = min(comp_factors)
-                # Undercut the lowest winning competitor slightly, clamped safely
-                profit_factor = max(1.10, min(1.45, min_comp_factor - 0.05))
-
-        # 2. Discount bids going to high-value future ports (from Dev 3's evaluate_future_trades)
         if self.future_opportunity_scores:
             max_volume = max(self.future_opportunity_scores.values(), default=0.0)
             dest_volume = self.future_opportunity_scores.get(
@@ -277,11 +298,10 @@ class Company12(TradingCompany):
             )
             if max_volume > 0 and dest_volume > 0:
                 port_ratio = dest_volume / max_volume  # 0.0 to 1.0
-                future_discount = 0.10 * port_ratio  # Up to 10% discount for top port
-                profit_factor = max(1.05, profit_factor - future_discount)
+                future_discount = 0.04 * port_ratio  # Up to 4% discount for top future port
+                profit_factor = max(1.01, profit_factor - future_discount)
 
-        bid_amount = estimated_cost * profit_factor
-        return bid_amount
+        return estimated_cost * profit_factor
 
     # ========================================================
     # DEVELOPER 3 — SPRINT 1
@@ -548,43 +568,62 @@ class Company12(TradingCompany):
 
         return preferred_route
 
+    def find_cheapest_trade_insertion(
+        self, vessel, vessel_schedule, cargo, distance_cache=None, deadline=None
+    ):
+        """
+        Find the feasible pickup/drop-off insertion with the lowest marginal
+        fuel cost (using completion_time as tie-breaker), capped to the most
+        recent MAX_INSERTION_SLOTS insertion points for predictable speed.
+        """
+        available_slots = self._collect_slots(vessel_schedule)
+        if available_slots is None:
+            available_slots = []
+        if len(available_slots) > MAX_INSERTION_SLOTS:
+            available_slots = available_slots[-MAX_INSERTION_SLOTS:]
+
+        base_cost = self.calculate_schedule_cost(vessel, vessel_schedule, distance_cache)
+        best_route = None
+        best_added_cost = float("inf")
+        best_finish = float("inf")
+
+        for loading_slot, unloading_slot in self._ordered_slot_pairs(available_slots):
+            if deadline is not None and monotonic() >= deadline:
+                break
+            variant = self._attempt_placement(
+                vessel_schedule, cargo, loading_slot, unloading_slot
+            )
+            if variant is None:
+                continue
+            added_cost = (
+                self.calculate_schedule_cost(vessel, variant, distance_cache) - base_cost
+            )
+            finish = self._finish_time(variant)
+            finish_val = finish if finish is not None else float("inf")
+            if (added_cost < best_added_cost - 1e-6) or (
+                abs(added_cost - best_added_cost) <= 1e-6 and finish_val < best_finish
+            ):
+                best_added_cost = added_cost
+                best_finish = finish_val
+                best_route = variant
+
+        if best_route is None:
+            fallback = self._append_as_fallback(vessel_schedule, cargo)
+            if fallback is not None:
+                best_route = fallback
+                best_added_cost = (
+                    self.calculate_schedule_cost(vessel, fallback, distance_cache) - base_cost
+                )
+
+        return best_route, best_added_cost
+
     # ========================================================
     # COMPATIBILITY WITH DEVELOPER 4
     # ========================================================
 
     def estimate_remaining_route_fuel_cost(self, vessel, candidateSchedule, routeDistanceCache):
         """Estimate sailing and handling costs for a verified schedule."""
-        previousPort = vessel.location
-        if isinstance(previousPort, OnJourney):
-            previousPort = previousPort.destination  # Approximate the remaining route from the current leg's endpoint.
-
-        cargoAmountOnBoard = sum(
-            vessel.current_load(cargoType) for cargoType in vessel.loadable_cargo_types()
-        )
-        totalFuelConsumption = 0.0
-        for stopType, scheduledTrade in candidateSchedule.get_simple_schedule():
-            isPickupStop = stopType == "PICK_UP"
-            stopPort = scheduledTrade.origin_port if isPickupStop else scheduledTrade.destination_port
-            legKey = (previousPort, stopPort)
-            if legKey not in routeDistanceCache:
-                routeDistanceCache[legKey] = self.headquarters.get_network_distance(previousPort, stopPort)
-
-            sailingHours = vessel.get_travel_time(routeDistanceCache[legKey])
-            if cargoAmountOnBoard > 1e-9:
-                totalFuelConsumption += vessel.get_laden_consumption(sailingHours, vessel.speed)
-            else:
-                totalFuelConsumption += vessel.get_ballast_consumption(sailingHours, vessel.speed)
-
-            handlingHours = vessel.get_loading_time(scheduledTrade.cargo_type, scheduledTrade.amount)
-            if isPickupStop:
-                totalFuelConsumption += vessel.get_loading_consumption(handlingHours)
-                cargoAmountOnBoard += scheduledTrade.amount  # The next leg now carries this cargo.
-            else:
-                totalFuelConsumption += vessel.get_unloading_consumption(handlingHours)
-                cargoAmountOnBoard -= scheduledTrade.amount  # The cargo is ashore before the ship sails again.
-            previousPort = stopPort
-
-        return vessel.get_cost(totalFuelConsumption)
+        return self.calculate_schedule_cost(vessel, candidateSchedule, routeDistanceCache)
 
     def build_profit_insertion_plan(
         self, won_trades, existing_schedules, payments_by_trade, score_schedule,
@@ -606,6 +645,8 @@ class Company12(TradingCompany):
                     best_schedule = None
                     lowest_added_cost = float("inf")
                     slots = self._collect_slots(current) or []
+                    if len(slots) > MAX_INSERTION_SLOTS:
+                        slots = slots[-MAX_INSERTION_SLOTS:]
                     for pickup, dropoff in self._ordered_slot_pairs(slots):
                         if monotonic() >= search_deadline:
                             return None
@@ -639,7 +680,13 @@ class Company12(TradingCompany):
             return proposed_schedules
 
         search_deadline = monotonic() + 2.0
-        existing_schedules = {vessel: vessel.schedule for vessel in self.fleet}
+        # Only optimise over free vessels (or vessels already modified in proposed_schedules)
+        # so untouched en-route vessels never have their active TravelEvent disrupted.
+        eligible_fleet = [
+            vessel for vessel in self.fleet
+            if (not self._is_vessel_busy(vessel)) or (vessel in proposed_schedules)
+        ]
+        existing_schedules = {vessel: vessel.schedule for vessel in eligible_fleet}
         distance_cache = {}
         payments_by_trade = payments_by_trade or {}
 
@@ -689,39 +736,126 @@ class Company12(TradingCompany):
                    baseline_complete, baseline_cost, best_cost, selected_plan)
         return best_plan
 
+    def _order_trades_for_bidding(self, trades):
+        """
+        Prioritise trades with the lowest empty-ballast-to-laden ratio on our
+        best available free vessel so well-positioned trades reserve slots first.
+        """
+        cache = getattr(self, "auction_distance_cache", {})
+        scored = []
+        for idx, trade in enumerate(trades):
+            best_ratio = float("inf")
+            for vessel in self.fleet:
+                if self._is_vessel_busy(vessel):
+                    continue
+                try:
+                    if trade.cargo_type not in vessel.loadable_cargo_types():
+                        continue
+                except Exception:
+                    pass
+                start_port = vessel.location
+                k1 = (start_port, trade.origin_port)
+                if k1 not in cache:
+                    cache[k1] = self.headquarters.get_network_distance(start_port, trade.origin_port)
+                k2 = (trade.origin_port, trade.destination_port)
+                if k2 not in cache:
+                    cache[k2] = self.headquarters.get_network_distance(trade.origin_port, trade.destination_port)
+                bal_t = vessel.get_travel_time(cache[k1])
+                lad_t = vessel.get_travel_time(cache[k2])
+                bal_cost = vessel.get_cost(vessel.get_ballast_consumption(bal_t, vessel.speed))
+                lad_cost = vessel.get_cost(vessel.get_laden_consumption(lad_t, vessel.speed))
+                ratio = bal_cost / max(1.0, lad_cost)
+                if ratio < best_ratio:
+                    best_ratio = ratio
+            scored.append((best_ratio, idx, trade))
+        scored.sort(key=lambda item: (item[0], item[1]))
+        return [trade for _, _, trade in scored]
 
     # DEVELOPER 3 — BIDDING AND SCHEDULING INTEGRATION
-    def build_bids_with_tentative_schedules(self, trades):
-        """Connect Dev 1's reserved schedule to Dev 2's bid calculation."""
-        self.find_feasible_schedules(())  # Dev 1 resets the drafts at the start of each auction.
+    def build_bids_with_tentative_schedules(self, trades, deadline=None):
+        """
+        Connect Dev 1's reserved schedule to Dev 2's bid calculation.
+
+        Crash-proof and time-budgeted: orders trades by positioning fit, isolates
+        each trade in its own try block, and stops early once `deadline` is reached.
+        """
+        if deadline is None:
+            deadline = monotonic() + INFORM_TIME_BUDGET
+
         bids = []
         self.auction_bid_trace = {}
-        for trade in trades:
-            started_at = monotonic()
-            # A shallow copy keeps the old schedule references when Dev 1 replaces a draft.
-            previous_drafts = self.tentative_schedules.copy()
-            vessel = self.select_best_vessel(trade)  # Dev 1 selects and reserves the schedule here.
-            if vessel is None:
-                trace.debug("DEV1 SKIP no feasible vessel in auction draft elapsed=%.3fs trade=%s",
-                            monotonic() - started_at, trade)
-                continue
+        self.my_last_bids = {}
+        self.planned_vessel = {}
+        self.auction_distance_cache = {}
 
-            trace.debug("DEV1 selected vessel=%s draft_stops_before=%s draft_stops_after=%s elapsed=%.3fs trade=%s",
-                        vessel.name, previous_drafts[vessel].get_simple_schedule(),
-                        self.tentative_schedules[vessel].get_simple_schedule(),
-                        monotonic() - started_at, trade)
-            estimated_cost = self.estimate_transport_cost(
-                trade, vessel, self.tentative_schedules[vessel], previous_drafts[vessel]
-            )
-            bid_amount = self.calculate_bid(trade, estimated_cost)
-            if bid_amount is not None and bid_amount >= 0:
+        try:
+            self.tentative_schedules = {
+                vessel: vessel.schedule.copy() for vessel in self.fleet
+            }
+        except Exception:
+            _LOG.exception("inform: could not reset tentative schedules")
+            self.tentative_schedules = {}
+
+        try:
+            ordered_trades = self._order_trades_for_bidding(trades)
+        except Exception:
+            _LOG.exception("inform: trade ordering failed, using original order")
+            ordered_trades = list(trades)
+
+        for trade in ordered_trades:
+            if monotonic() >= deadline:
+                _LOG.warning(
+                    "inform: time budget used, returning %d bids early",
+                    len(bids),
+                )
+                break
+
+            started_at = monotonic()
+            try:
+                previous_drafts = self.tentative_schedules.copy()
+                vessel, estimated_cost = self._unpack_vessel_choice(
+                    self.select_best_vessel(trade, deadline=deadline)
+                )
+                if vessel is None:
+                    trace.debug("DEV1 SKIP no feasible vessel in auction draft elapsed=%.3fs trade=%s",
+                                monotonic() - started_at, trade)
+                    continue
+
+                if estimated_cost is None:
+                    estimated_cost = self.estimate_transport_cost(
+                        trade,
+                        vessel,
+                        self.tentative_schedules.get(vessel),
+                        previous_drafts.get(vessel),
+                    )
+
+                trace.debug("DEV1 selected vessel=%s draft_stops_before=%s draft_stops_after=%s elapsed=%.3fs trade=%s",
+                            vessel.name,
+                            previous_drafts[vessel].get_simple_schedule() if vessel in previous_drafts else [],
+                            self.tentative_schedules[vessel].get_simple_schedule(),
+                            monotonic() - started_at, trade)
+
+                bid_amount = self.calculate_bid(trade, estimated_cost)
+                if bid_amount is None:
+                    trace.debug("SKIP invalid bid=%s trade=%s", bid_amount, trade)
+                    continue
+
+                bid_amount = float(bid_amount)
+                if not math.isfinite(bid_amount) or bid_amount < 0:
+                    trace.debug("SKIP non-finite/negative bid=%s trade=%s", bid_amount, trade)
+                    continue
+
                 bids.append(Bid(amount=bid_amount, trade=trade))
+                key = self.trade_key(trade)
+                self.my_last_bids[key] = bid_amount
+                self.planned_vessel[key] = vessel
                 self.auction_bid_trace[trade] = (vessel, estimated_cost, bid_amount)
                 trace.debug("DEV2 BID reserved vessel=%s estimate=%.2f bid=%.2f markup=%s trade=%s",
                             vessel.name, estimated_cost, bid_amount,
                             bid_amount / estimated_cost if estimated_cost else None, trade)
-            else:
-                trace.debug("SKIP invalid bid=%s trade=%s", bid_amount, trade)
+            except Exception:
+                _LOG.exception("inform: skipped trade %s", trade)
+                continue
 
         trace.info("BIDDING offered=%d submitted=%d", len(trades), len(bids))
         return bids
@@ -750,22 +884,123 @@ class Company12(TradingCompany):
         self.future_opportunity_scores = {}
         self.auction_history = []
         self.auction_bid_trace = {}
+        self.my_last_bids = {}
+        self.market_records = []
+        self.tentative_schedules = {}
+        self.planned_vessel = {}
+        self.auction_distance_cache = {}
+
+    def record_auction_outcome(self, auction_ledger):
+        """
+        Turn one auction ledger into flat records for bidding analysis.
+        """
+        if not hasattr(self, "market_records"):
+            self.market_records = []
+        our_bids = dict(getattr(self, "my_last_bids", {}) or {})
+        our_name = getattr(self, "name", None)
+
+        def port_name(port):
+            return getattr(port, "name", str(port))
+
+        new_records = []
+        seen_keys = set()
+
+        for company_name, contracts in dict(auction_ledger).items():
+            for contract in contracts or ():
+                try:
+                    trade = contract.trade
+                    key = self.trade_key(trade)
+                    payment = float(contract.payment)
+                    our_bid = our_bids.get(key)
+
+                    bid_gap = bid_ratio = None
+                    if our_bid is not None:
+                        bid_gap = our_bid - payment
+                        if payment > 0:
+                            bid_ratio = our_bid / payment
+
+                    new_records.append({
+                        "trade_key": key,
+                        "trade_time": getattr(trade, "time", None),
+                        "origin": port_name(trade.origin_port),
+                        "destination": port_name(trade.destination_port),
+                        "cargo_type": trade.cargo_type,
+                        "amount": float(trade.amount),
+                        "winner": company_name,
+                        "payment": payment,
+                        "our_bid": our_bid,
+                        "we_won": company_name == our_name,
+                        "bid_gap": bid_gap,
+                        "bid_ratio": bid_ratio,
+                    })
+                    seen_keys.add(key)
+                except Exception:
+                    _LOG.exception("record_auction_outcome: skipped contract %s", contract)
+
+        for key, our_bid in our_bids.items():
+            if key in seen_keys:
+                continue
+            origin, destination, cargo_type, amount, _ = key
+            new_records.append({
+                "trade_key": key,
+                "trade_time": None,
+                "origin": origin,
+                "destination": destination,
+                "cargo_type": cargo_type,
+                "amount": amount,
+                "winner": None,
+                "payment": None,
+                "our_bid": our_bid,
+                "we_won": False,
+                "bid_gap": None,
+                "bid_ratio": None,
+            })
+
+        self.market_records.extend(new_records)
+        return new_records
+
+    @staticmethod
+    def trade_key(trade):
+        """
+        Stable, hashable key for matching a trade between inform() and receive().
+        """
+        def port_name(port):
+            return getattr(port, "name", str(port))
+
+        time_window = getattr(trade, "time_window", None)
+        return (
+            port_name(trade.origin_port),
+            port_name(trade.destination_port),
+            trade.cargo_type,
+            round(float(trade.amount), 6),
+            tuple(time_window) if time_window is not None else None,
+        )
+
+    @staticmethod
+    def _unpack_vessel_choice(choice):
+        """Accept either a plain vessel or a (vessel, cost) tuple."""
+        if isinstance(choice, tuple):
+            if len(choice) == 2:
+                return choice[0], choice[1]
+            if len(choice) == 1:
+                return choice[0], None
+            return None, None
+        return choice, None
 
     def pre_inform(self, trades, time):
         """
         Receive advance notice of future auctions.
 
         Integrate future-planning functionality.
+        Never raises: a failure here only loses the future scores.
         """
-        # Store the next month's trades and auction time in agent memory
         self.future_trades = trades
         self.next_auction_time = time
 
-        # Import from evaluate_future_trades the scores of future ports.
         try:
             self.future_opportunity_scores = self.evaluate_future_trades(trades)
-        except NotImplementedError:
-            # safe fallback if the code in methods optimise_routes and evaluate_future_trades is not complete.
+        except Exception:
+            _LOG.exception("pre_inform: evaluate_future_trades failed")
             self.future_opportunity_scores = {}
 
         trace.info("LOOKAHEAD next_auction=%s offered=%d scores=%d",
@@ -773,31 +1008,36 @@ class Company12(TradingCompany):
 
     def inform(self, trades, *args, **kwargs):
         """
-        Receive the current auction's cargoes.
-
-        Coordinate:
-        1. Scheduling
-        2. Cost estimation
-        3. Optimisation
-        4. Bidding
-
-        Return the bids expected by MABLE.
+        Receive the current auction's cargoes and return bids within the time budget.
         """
-        return self.build_bids_with_tentative_schedules(trades)
+        deadline = monotonic() + INFORM_TIME_BUDGET
+        return self.build_bids_with_tentative_schedules(trades, deadline=deadline)
 
     def receive(self, contracts, auction_ledger=None, *args, **kwargs):
         """
         Process won contracts.
 
-        Coordinate verified vessel schedules
-        and update the agent's commitments.
+        Crash-proof two-stage commit:
+        1. Build a safe schedule trying bid-time planned vessels first (with
+           MABLE first-fit fallback) and apply it immediately to avoid penalties.
+        2. If time remains within RECEIVE_TIME_BUDGET, run Sprint 3 profit-based
+           route optimisation and overwrite the plan if improved.
         """
-        # saving auction outcomes so openent bids can be analysed later.
-        if auction_ledger is not None:
-            self.auction_history.append(auction_ledger)
+        deadline = monotonic() + RECEIVE_TIME_BUDGET
 
-        # extracting the trade objects from the won contracts.
-        won_trades = [contract.trade for contract in contracts]
+        try:
+            if auction_ledger is not None:
+                self.auction_history.append(auction_ledger)
+                self.record_auction_outcome(auction_ledger)
+        except Exception:
+            _LOG.exception("receive: could not store auction ledger")
+
+        try:
+            won_trades = [contract.trade for contract in contracts]
+        except Exception:
+            _LOG.exception("receive: could not read contracts")
+            return
+
         trace.info("AWARDS won=%d", len(won_trades))
         won_trade_set = set(won_trades)
         for trade, (priced_vessel, estimated_cost, bid_amount) in self.auction_bid_trace.items():
@@ -809,45 +1049,41 @@ class Company12(TradingCompany):
         if not won_trades:
             return
 
-        # assinging the each won trade to a valid vessel schedule
-
-        # Assign each won trade to a valid vessel schedule
-        proposed_schedules = {}
-
-        for trade in won_trades:
-            is_assigned = False
-
-            for vessel in self.fleet:
-                # Check whether this vessel already has an
-                # updated schedule from the current auction.
-                current_schedule = proposed_schedules.get(vessel, vessel.schedule)
-
-                # Developer 3: Check all valid insertion
-                # positions instead of simply appending.
-                new_schedule = self.find_best_trade_insertion(current_schedule, trade)
-
-                # Store the new schedule if MABLE verified it.
-                if new_schedule is not None:
-                    proposed_schedules[vessel] = new_schedule
-                    trace.debug("FIRST FIT vessel=%s trade=%s", vessel.name, trade)
-                    is_assigned = True
-                    break
-
-            if not is_assigned:
-                trace.debug("FIRST FIT unassigned trade=%s", trade)
-
-        # Passing the proposed schedule to the route optimiser
+        # Step 1: build a safe plan (trying planned vessels first) and apply immediately.
         try:
-            final_schedules = self.optimise_routes(
-                proposed_schedules,
-                won_trades,
-                payments_by_trade={contract.trade: contract.payment for contract in contracts},
-            )
-        except NotImplementedError:
-            final_schedules = proposed_schedules
+            proposed_schedules = self._assign_won_trades(won_trades, deadline)
+        except Exception:
+            _LOG.exception("receive: assignment failed, using MABLE first-fit")
+            proposed_schedules = self._mable_first_fit(won_trades)
+
+        if not proposed_schedules:
+            proposed_schedules = self._mable_first_fit(won_trades)
+
+        if not proposed_schedules:
+            _LOG.warning("receive: no schedule found for any won trade")
+            return
+
+        self._safe_apply_schedules(proposed_schedules)
+        committed_schedules = proposed_schedules
+
+        # Step 2: improve the plan with profit-ranked route optimisation if time remains.
+        if monotonic() < deadline:
+            try:
+                final_schedules = self.optimise_routes(
+                    proposed_schedules,
+                    won_trades,
+                    payments_by_trade={contract.trade: contract.payment for contract in contracts},
+                )
+            except Exception:
+                _LOG.exception("receive: optimise_routes failed, keeping safe plan")
+                final_schedules = proposed_schedules
+
+            if final_schedules and final_schedules is not proposed_schedules:
+                if self._safe_apply_schedules(final_schedules):
+                    committed_schedules = final_schedules
 
         finalVesselByTrade = {
-            trade: vessel for vessel, schedule in final_schedules.items()
+            trade: vessel for vessel, schedule in committed_schedules.items()
             for trade in schedule.get_scheduled_trades()
         }
         for contract in contracts:
@@ -865,7 +1101,79 @@ class Company12(TradingCompany):
                                 priced_vessel.name, vessel.name, bid_amount,
                                 contract.payment - estimated_cost, contract.trade)
 
-        # Commit the verified schedules into MABLE
-        if final_schedules:
-            self.apply_schedules(final_schedules)
-            trace.info("APPLY submitted=%d vessel schedules", len(final_schedules))
+        trace.info("APPLY submitted=%d vessel schedules", len(committed_schedules))
+
+    # ----------------------------------------------
+    # receive() helpers
+    # ----------------------------------------------
+
+    def _assign_won_trades(self, won_trades, deadline):
+        """
+        Assign each won trade to a vessel, trying the bid-time planned vessel
+        first, then other free vessels, and en-route vessels only as a last resort.
+        """
+        proposed_schedules = {}
+        planned_vessels = getattr(self, "planned_vessel", {}) or {}
+        distance_cache = getattr(self, "auction_distance_cache", None)
+        if distance_cache is None:
+            distance_cache = {}
+
+        for trade in won_trades:
+            is_assigned = False
+
+            try:
+                planned = planned_vessels.get(self.trade_key(trade))
+            except Exception:
+                planned = None
+            free_vessels = [v for v in self.fleet if not self._is_vessel_busy(v)]
+            busy_vessels = [v for v in self.fleet if self._is_vessel_busy(v)]
+            vessel_order = free_vessels + busy_vessels
+            if planned in vessel_order:
+                vessel_order.remove(planned)
+                vessel_order.insert(0, planned)
+
+            for vessel in vessel_order:
+                try:
+                    current_schedule = proposed_schedules.get(vessel, vessel.schedule)
+
+                    if monotonic() < deadline:
+                        new_schedule, _ = self.find_cheapest_trade_insertion(
+                            vessel, current_schedule, trade, distance_cache, deadline=deadline
+                        )
+                    else:
+                        new_schedule = self._append_as_fallback(current_schedule, trade)
+                except Exception:
+                    _LOG.exception(
+                        "receive: insertion failed for trade %s on vessel %s",
+                        trade, vessel,
+                    )
+                    continue
+
+                if new_schedule is not None:
+                    proposed_schedules[vessel] = new_schedule
+                    trace.debug("FIRST FIT vessel=%s trade=%s", vessel.name, trade)
+                    is_assigned = True
+                    break
+
+            if not is_assigned:
+                _LOG.warning("receive: could not assign trade %s", trade)
+                trace.debug("FIRST FIT unassigned trade=%s", trade)
+
+        return proposed_schedules
+
+    def _mable_first_fit(self, won_trades):
+        """Last-resort plan from MABLE's built-in propose_schedules."""
+        try:
+            return self.propose_schedules(won_trades).schedules
+        except Exception:
+            _LOG.exception("receive: MABLE propose_schedules failed")
+            return {}
+
+    def _safe_apply_schedules(self, schedules):
+        """Call apply_schedules without ever raising."""
+        try:
+            self.apply_schedules(schedules)
+            return True
+        except Exception:
+            _LOG.exception("receive: apply_schedules failed")
+            return False
