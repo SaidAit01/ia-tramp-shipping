@@ -694,7 +694,7 @@ class Company12(TradingCompany):
         return bids
 
     def evaluate_future_trades(self, future_trades):
-        """Sprint 3: rank ports by the amount of cargo leaving next month."""
+        """rank ports by the amount of cargo leaving next month."""
         outbound_volume = {}  # Keep one cargo total for each departure port.
         for trade in future_trades:  # Read the upcoming cargoes supplied by pre_inform().
             port = trade.origin_port  # Cargo leaves from its origin port.
@@ -846,9 +846,9 @@ class Company12(TradingCompany):
 
         Crash-proof two-stage commit:
         1. Build a safe schedule trying bid-time planned vessels first (with
-           MABLE first-fit fallback) and apply it immediately to avoid penalties.
+        MABLE first-fit fallback) and apply it immediately to avoid penalties.
         2. If time remains within RECEIVE_TIME_BUDGET, run Sprint 3 profit-based
-           route optimisation and overwrite the plan if improved.
+        route optimisation and overwrite the plan if improved.
         """
         deadline = monotonic() + RECEIVE_TIME_BUDGET
 
@@ -959,10 +959,16 @@ class Company12(TradingCompany):
     def _mable_first_fit(self, won_trades):
         """Last-resort plan from MABLE's built-in propose_schedules."""
         try:
-            final_schedules = self.optimise_routes(proposed_schedules, won_trades)
-        except NotImplementedError:
-            final_schedules = proposed_schedules
+            return self.propose_schedules(won_trades).schedules
+        except Exception:
+            return {}
 
-        # Commit the verified schedules into MABLE
-        if final_schedules:
-            rejected_trades = self.apply_schedules(final_schedules)
+    def _safe_apply_schedules(self, schedules):
+        """Call apply_schedules without ever raising."""
+        try:
+            self.apply_schedules(schedules)
+            return True
+        except Exception:
+            return False
+
+            
