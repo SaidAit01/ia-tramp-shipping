@@ -1,0 +1,212 @@
+[
+ {
+  "scenario": "Balanced",
+  "seed": 1,
+  "trades": 40,
+  "wall": 126.51128974999301,
+  "incomes": {
+   "Company12": 13180.200624538906,
+   "Reserve": -26713.522302045712,
+   "ArchEnemy165": -23153.954063913538,
+   "ArchEnemy120": -29459.21796344195,
+   "ArchEnemy110": -88863.03579726534,
+   "ArchEnemy140": -30075.98004375319,
+   "Scheduler120": -25121.87538717329,
+   "Scheduler150": -20384.043716509295
+  },
+  "rank": 1,
+  "n": 8,
+  "beats_reserve": true,
+  "beats_old": null,
+  "our": {
+   "payments": 104868.16467619318,
+   "fuel": 91687.96405165427,
+   "penalty": 0,
+   "won": 92
+  },
+  "max_inform": 4.450717957923189,
+  "max_receive": 2.031902707880363,
+  "unscheduled": 0,
+  "pay_over_est": 1.5387682201515889
+ },
+ {
+  "scenario": "Small",
+  "seed": 1,
+  "trades": 40,
+  "wall": 101.08569737500511,
+  "incomes": {
+   "Company12": -20369.894190045252,
+   "Reserve": -27428.73636798178,
+   "ArchEnemy165": -27330.344141160876,
+   "ArchEnemy120": -36186.351549667954,
+   "ArchEnemy110": -295283.2632522953,
+   "ArchEnemy140": -27773.996949274686,
+   "Scheduler120": -28457.488521399653,
+   "Scheduler150": -27686.872688775256
+  },
+  "rank": 1,
+  "n": 8,
+  "beats_reserve": true,
+  "beats_old": null,
+  "our": {
+   "payments": 27528.725192044596,
+   "fuel": 47898.61938208985,
+   "penalty": 0,
+   "won": 54
+  },
+  "max_inform": 2.8947160001844168,
+  "max_receive": 0.8820825419388711,
+  "unscheduled": 0,
+  "pay_over_est": 1.1871170521188386
+ },
+ {
+  "scenario": "Large",
+  "seed": 1,
+  "trades": 40,
+  "wall": 153.84461670881137,
+  "incomes": {
+   "Company12": -99.48759317825898,
+   "Reserve": -25508.643553607562,
+   "ArchEnemy165": -22113.250694060825,
+   "ArchEnemy120": -36068.91286568216,
+   "ArchEnemy110": -190490.67730287916,
+   "ArchEnemy140": -25675.305525502412,
+   "Scheduler120": -49259.01137488488,
+   "Scheduler150": -14598.122650777705
+  },
+  "rank": 1,
+  "n": 8,
+  "beats_reserve": true,
+  "beats_old": null,
+  "our": {
+   "payments": 111184.44327527417,
+   "fuel": 111283.93086845243,
+   "penalty": 0,
+   "won": 71
+  },
+  "max_inform": 4.936815041815862,
+  "max_receive": 2.075462874956429,
+  "unscheduled": 0,
+  "pay_over_est": 1.1422904582341233
+ },
+ {
+  "scenario": "OneBigUs",
+  "seed": 1,
+  "trades": 40,
+  "wall": 124.54148662509397,
+  "incomes": {
+   "Company12": 6009.822919405764,
+   "Reserve": -27428.73636798178,
+   "ArchEnemy165": -26913.33246376571,
+   "ArchEnemy120": -33148.241414550845,
+   "ArchEnemy110": -5010876.7497483045,
+   "ArchEnemy140": -27074.472326469047,
+   "Scheduler120": -23258.162713837297,
+   "Scheduler150": -25236.566939541615
+  },
+  "rank": 1,
+  "n": 8,
+  "beats_reserve": true,
+  "beats_old": null,
+  "our": {
+   "payments": 154664.88055007288,
+   "fuel": 148655.0576306671,
+   "penalty": 0,
+   "won": 89
+  },
+  "max_inform": 4.782009624876082,
+  "max_receive": 2.0465257081668824,
+  "unscheduled": 0,
+  "pay_over_est": 1.1000000000000003
+ },
+ {
+  "scenario": "OneSmallUs",
+  "seed": 1,
+  "trades": 40,
+  "wall": 144.41357854101807,
+  "incomes": {
+   "Company12": 86236.9998214085,
+   "Reserve": -25285.41229793479,
+   "ArchEnemy165": -22918.53224064611,
+   "ArchEnemy120": -35989.93997987354,
+   "ArchEnemy110": -134983.44219758036,
+   "ArchEnemy140": -23158.455686563302,
+   "Scheduler120": -46333.03680881229,
+   "Scheduler150": -24578.92241164589
+  },
+  "rank": 1,
+  "n": 8,
+  "beats_reserve": true,
+  "beats_old": null,
+  "our": {
+   "payments": 176187.40778379314,
+   "fuel": 89950.40796238463,
+   "penalty": 0,
+   "won": 168
+  },
+  "max_inform": 4.3019429999403656,
+  "max_receive": 2.2658730840776116,
+  "unscheduled": 0,
+  "pay_over_est": 2.4909182307897115
+ },
+ {
+  "scenario": "HalfUsBig",
+  "seed": 1,
+  "trades": 40,
+  "wall": 137.711218459066,
+  "incomes": {
+   "Company12": -5258.201685381646,
+   "Reserve": -25289.912104449777,
+   "ArchEnemy165": -19475.34759927781,
+   "ArchEnemy120": -37680.95351447267,
+   "ArchEnemy110": -5004335.841188868,
+   "ArchEnemy140": -21568.889962480116,
+   "Scheduler120": -9817.177794592259,
+   "Scheduler150": -22010.89478307262
+  },
+  "rank": 1,
+  "n": 8,
+  "beats_reserve": true,
+  "beats_old": null,
+  "our": {
+   "payments": 120290.25192833848,
+   "fuel": 125548.45361372012,
+   "penalty": 0,
+   "won": 68
+  },
+  "max_inform": 6.285167707828805,
+  "max_receive": 1.3854694589972496,
+  "unscheduled": 0,
+  "pay_over_est": 1.1222777119497755
+ },
+ {
+  "scenario": "HalfUsSmall",
+  "seed": 1,
+  "trades": 40,
+  "wall": 191.30575387505814,
+  "incomes": {
+   "Company12": -7432.352937058822,
+   "Reserve": -25289.912104449777,
+   "ArchEnemy165": -26055.275716811553,
+   "ArchEnemy120": -35430.27712783335,
+   "ArchEnemy110": -648465.0325779794,
+   "ArchEnemy140": -21020.64025998357,
+   "Scheduler120": -23883.25578828759,
+   "Scheduler150": -19690.736043375407
+  },
+  "rank": 1,
+  "n": 8,
+  "beats_reserve": true,
+  "beats_old": null,
+  "our": {
+   "payments": 46455.6486329969,
+   "fuel": 53888.00157005572,
+   "penalty": 0,
+   "won": 77
+  },
+  "max_inform": 8.463059584144503,
+  "max_receive": 7.751812542090192,
+  "unscheduled": 0,
+  "pay_over_est": 1.6417409753212462
+ }
+]
