@@ -438,8 +438,6 @@ class Company12(TradingCompany):
         Ask MABLE when the proposed schedule will finish. Treat missing or invalid
         estimates as unavailable.
         """
-        import math
-
         try:
             completion_value = float(route_variant.completion_time())
 
@@ -471,7 +469,7 @@ class Company12(TradingCompany):
 
         return None
 
-    def find_best_trade_insertion(self, vessel_schedule, cargo):
+    def find_best_trade_insertion(self, vessel_schedule, cargo, deadline=None):
         """
         Try fitting the new pickup and delivery between the vessel's existing stops,
         using a fresh copy of the schedule each time. Prefer the valid schedule that
@@ -490,6 +488,8 @@ class Company12(TradingCompany):
             available_slots = []
 
         for loading_slot, unloading_slot in self._ordered_slot_pairs(available_slots):
+            if deadline is not None and monotonic() >= deadline:
+                break
 
             proposed_variant = self._attempt_placement(
                 vessel_schedule, cargo, loading_slot, unloading_slot
@@ -722,7 +722,9 @@ class Company12(TradingCompany):
 
         now = monotonic()
         if deadline is not None:
-            budget = max(1.5, min(8.0, deadline - now - 5.0))
+            budget = min(8.0, max(0.0, deadline - now - 5.0))
+            if budget <= 0.2:
+                return proposed_schedules
         else:
             budget = 6.0
         search_deadline = now + budget
@@ -1282,7 +1284,9 @@ class Company12(TradingCompany):
                         try:
                             cur = proposed.get(vessel, vessel.schedule)
                             if use_earliest_finish:
-                                cand = self.find_best_trade_insertion(cur, trade)
+                                cand = self.find_best_trade_insertion(
+                                    cur, trade, deadline=deadline
+                                )
                                 if cand is None:
                                     continue
                                 metric = self._finish_time(cand)
