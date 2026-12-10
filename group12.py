@@ -286,16 +286,15 @@ class Company12(TradingCompany):
         """
 
         try:
-            route_variant = original_route.copy()
+            schedule_with_inserted_trade = original_route.copy()
 
-            # MABLE Lab 2 uses positional arguments.
-            route_variant.add_transportation(shipment, loading_slot, unloading_slot)
+            # pass pickup and drop-off slots as positional arguments
+            schedule_with_inserted_trade.add_transportation(shipment, loading_slot, unloading_slot)
 
-            # Check both timing and cargo constraints.
-            if not route_variant.verify_schedule():
+            if not schedule_with_inserted_trade.verify_schedule():
                 return None
 
-            return route_variant
+            return schedule_with_inserted_trade
 
         except (
             AttributeError,
@@ -334,7 +333,7 @@ class Company12(TradingCompany):
         try:
             backup_route = original_route.copy()
 
-            # Supplying only the shipment appends it.
+            # omitting the slots appends the trade
             backup_route.add_transportation(shipment)
 
             if backup_route.verify_schedule():
@@ -353,45 +352,39 @@ class Company12(TradingCompany):
         at the end. The vessel's actual schedule stays untouched during the search.
         """
 
-        preferred_route = None
-        lowest_duration = float("inf")
+        preferred_schedule = None
+        earliest_completion_time = float("inf")
 
         available_slots = self._collect_slots(vessel_schedule)
 
-        # Missing insertion information should not
-        # prevent the normal append fallback.
+        # try the append fallback even when insertion points are unavailable
         if available_slots is None:
             available_slots = []
 
         for loading_slot, unloading_slot in self._ordered_slot_pairs(available_slots):
 
-            proposed_variant = self._attempt_placement(
-                vessel_schedule, cargo, loading_slot, unloading_slot
-            )
+            proposed_schedule = self._attempt_placement(vessel_schedule, cargo, loading_slot, unloading_slot)
 
-            if proposed_variant is None:
+            if proposed_schedule is None:
                 continue
 
-            # preserve the first valid schedule in case
-            # completion_time() is unavailable.
-            if preferred_route is None:
-                preferred_route = proposed_variant
+            # keep the first feasible schedule if completion times are unavailable
+            if preferred_schedule is None:
+                preferred_schedule = proposed_schedule
 
-            estimated_duration = self._finish_time(proposed_variant)
+            candidate_completion_time = self._finish_time(proposed_schedule)
 
-            if estimated_duration is None:
+            if candidate_completion_time is None:
                 continue
 
-            # the shortest valid schedule becomes
-            # the current best option.
-            if estimated_duration < lowest_duration:
-                lowest_duration = estimated_duration
-                preferred_route = proposed_variant
+            if candidate_completion_time < earliest_completion_time:
+                earliest_completion_time = candidate_completion_time
+                preferred_schedule = proposed_schedule
 
-        if preferred_route is None:
-            preferred_route = self._append_as_fallback(vessel_schedule, cargo)
+        if preferred_schedule is None:
+            preferred_schedule = self._append_as_fallback(vessel_schedule, cargo)
 
-        return preferred_route
+        return preferred_schedule
 
     def find_cheapest_trade_insertion(
         self, vessel, vessel_schedule, cargo, distance_cache=None, deadline=None
@@ -405,7 +398,7 @@ class Company12(TradingCompany):
         if available_slots is None:
             available_slots = []
         if len(available_slots) > MAX_INSERTION_SLOTS:
-            available_slots = available_slots[-MAX_INSERTION_SLOTS:]
+            available_slots = available_slots[-MAX_INSERTION_SLOTS:]  # cap the number of slot pairs
 
         base_cost = self.calculate_schedule_cost(vessel, vessel_schedule, distance_cache)
         best_route = None
@@ -415,30 +408,31 @@ class Company12(TradingCompany):
         for loading_slot, unloading_slot in self._ordered_slot_pairs(available_slots):
             if deadline is not None and monotonic() >= deadline:
                 break
-            variant = self._attempt_placement(
+            feasible_insertion_schedule = self._attempt_placement(
                 vessel_schedule, cargo, loading_slot, unloading_slot
             )
-            if variant is None:
+            if feasible_insertion_schedule is None:
                 continue
             added_cost = (
-                self.calculate_schedule_cost(vessel, variant, distance_cache) - base_cost
+                self.calculate_schedule_cost(
+                    vessel, feasible_insertion_schedule, distance_cache
+                )
+                - base_cost
             )
-            finish = self._finish_time(variant)
-            finish_val = finish if finish is not None else float("inf")
+            finish = self._finish_time(feasible_insertion_schedule)
+            completion_time_for_comparison = finish if finish is not None else float("inf")
             if (added_cost < best_added_cost - 1e-6) or (
-                abs(added_cost - best_added_cost) <= 1e-6 and finish_val < best_finish
+                abs(added_cost - best_added_cost) <= 1e-6 and completion_time_for_comparison < best_finish
             ):
                 best_added_cost = added_cost
-                best_finish = finish_val
-                best_route = variant
+                best_finish = completion_time_for_comparison
+                best_route = feasible_insertion_schedule
 
         if best_route is None:
             fallback = self._append_as_fallback(vessel_schedule, cargo)
             if fallback is not None:
                 best_route = fallback
-                best_added_cost = (
-                    self.calculate_schedule_cost(vessel, fallback, distance_cache) - base_cost
-                )
+                best_added_cost = self.calculate_schedule_cost(vessel, fallback, distance_cache) - base_cost
 
         return best_route, best_added_cost
 
@@ -447,17 +441,17 @@ class Company12(TradingCompany):
         search_deadline, opening_rank,
     ):
         """Build one trial, choosing the most profitable feasible insertion at each step."""
-        drafts = {}
-        unplaced = list(won_trades)
-        while unplaced:
-            moves = []
-            for trade in unplaced:
+        trial_schedules = {}
+        unassigned_won_trades = list(won_trades)
+        while unassigned_won_trades:
+            feasible_moves = []
+            for trade in unassigned_won_trades:
                 for vessel, existing_schedule in existing_schedules.items():
                     if monotonic() >= search_deadline:
                         return None
                     if trade.cargo_type not in vessel.loadable_cargo_types():
                         continue
-                    current = drafts.get(vessel, existing_schedule)
+                    current = trial_schedules.get(vessel, existing_schedule)
                     current_cost = score_schedule(vessel, current)
                     best_schedule = None
                     lowest_added_cost = float("inf")
@@ -476,17 +470,17 @@ class Company12(TradingCompany):
                             best_schedule = candidate
                     if best_schedule is not None:
                         profit = payments_by_trade.get(trade, 0.0) - lowest_added_cost
-                        moves.append((profit, trade, vessel, best_schedule))
+                        feasible_moves.append((profit, trade, vessel, best_schedule))
 
-            if len(moves) <= opening_rank:
+            if len(feasible_moves) <= opening_rank:
                 return None
-            moves.sort(key=lambda move: move[0], reverse=True)
-            _, trade, vessel, schedule = moves[opening_rank]
-            drafts[vessel] = schedule
-            unplaced.remove(trade)
-            opening_rank = 0
+            feasible_moves.sort(key=lambda move: move[0], reverse=True)
+            _, trade, vessel, schedule = feasible_moves[opening_rank]
+            trial_schedules[vessel] = schedule
+            unassigned_won_trades.remove(trade)
+            opening_rank = 0  # take the highest-ranked move after the opener
 
-        return drafts
+        return trial_schedules
 
     def optimise_routes(self, proposed_schedules, won_trades=None, *, payments_by_trade=None):
         """Compare first-fit with bounded profit-ranked insertion trials."""
@@ -495,8 +489,7 @@ class Company12(TradingCompany):
             return proposed_schedules
 
         search_deadline = monotonic() + 2.0
-        # Only optimise over free vessels (or vessels already modified in proposed_schedules)
-        # so untouched en-route vessels never have their active TravelEvent disrupted.
+        # leave busy vessels untouched unless stage one already selected them
         eligible_fleet = [
             vessel for vessel in self.fleet
             if (not self._is_vessel_busy(vessel)) or (vessel in proposed_schedules)
@@ -521,11 +514,11 @@ class Company12(TradingCompany):
                 for trade in plan.get(vessel, existing_schedule).get_scheduled_trades()
             )
 
-        required = scheduled_deliveries({})
-        required.update(won_trades)
-        baseline_complete = scheduled_deliveries(proposed_schedules) == required
+        required_trade_counts = scheduled_deliveries({})
+        required_trade_counts.update(won_trades)  # include every new award
+        stage_one_plan_is_complete = scheduled_deliveries(proposed_schedules) == required_trade_counts
         best_plan = proposed_schedules
-        best_cost = fleet_cost(proposed_schedules) if baseline_complete else float("inf")
+        best_fleet_fuel_cost = fleet_cost(proposed_schedules) if stage_one_plan_is_complete else float("inf")
         for opening_rank in range(3):
             if monotonic() >= search_deadline:
                 break
@@ -533,13 +526,13 @@ class Company12(TradingCompany):
                 won_trades, existing_schedules, payments_by_trade, score_schedule,
                 search_deadline, opening_rank,
             )
-            if candidate is None or scheduled_deliveries(candidate) != required:
+            if candidate is None or scheduled_deliveries(candidate) != required_trade_counts:
                 continue
 
-            candidate_cost = fleet_cost(candidate)
-            if candidate_cost < best_cost:
+            trial_fleet_fuel_cost = fleet_cost(candidate)
+            if trial_fleet_fuel_cost < best_fleet_fuel_cost:
                 best_plan = candidate
-                best_cost = candidate_cost
+                best_fleet_fuel_cost = trial_fleet_fuel_cost
 
         return best_plan
 
@@ -612,21 +605,23 @@ class Company12(TradingCompany):
                 break
 
             try:
-                # Standalone cost first: what this trade costs if it is the
-                # only one we win. Skip trades no free vessel can do alone.
-                alone_cost, credit = self.standalone_cost(trade, deadline=deadline)
+                # skip trades that no free vessel can carry alone
+                alone_cost, standalone_vessel_idle_credit = self.standalone_cost(trade, deadline=deadline)
                 if alone_cost is None:
                     continue
 
-                # Then reserve it on a draft schedule, so we don't bid on more
-                # trades than the fleet can actually deliver together.
-                vessel, draft_cost = self.select_best_vessel(trade, deadline=deadline)
+                # reserve capacity on the draft schedule before pricing the bid
+                vessel, draft_cost_before_idle_credit = self.select_best_vessel(
+                    trade, deadline=deadline
+                )
                 if vessel is None:
                     continue
 
-                # Never price below the standalone cost (see standalone_cost).
-                # The draft cost is gross fuel, so remove the same idle credit.
-                estimated_cost = max(alone_cost, draft_cost - credit)
+                # reuse the standalone vessel's idle credit and enforce the standalone cost floor
+                estimated_cost = max(
+                    alone_cost,
+                    draft_cost_before_idle_credit - standalone_vessel_idle_credit,
+                )
 
                 bid_amount = self.calculate_bid(trade, estimated_cost)
                 if bid_amount is None:
@@ -649,16 +644,15 @@ class Company12(TradingCompany):
 
     def evaluate_future_trades(self, future_trades):
         """Sprint 3: rank ports by the amount of cargo leaving next month."""
-        outbound_volume = {}  # Keep one cargo total for each departure port.
-        for trade in future_trades:  # Read the upcoming cargoes supplied by pre_inform().
-            port = trade.origin_port  # Cargo leaves from its origin port.
+        # aggregate preview cargo by departure port; bidding does not use these scores
+        outbound_volume = {}
+        for trade in future_trades:
+            port = trade.origin_port
             outbound_volume[port] = (
                 outbound_volume.get(port, 0.0) + trade.amount
-            )  # Add this cargo's amount to the port's running total.
+            )
 
-        return dict(
-            sorted(outbound_volume.items(), key=lambda item: item[1], reverse=True)
-        )  # Put the busiest ports first so bidding can look up a destination's score.
+        return dict(sorted(outbound_volume.items(), key=lambda item: item[1], reverse=True))
 
     # DEVELOPER 4 — MABLE INTEGRATION
 
