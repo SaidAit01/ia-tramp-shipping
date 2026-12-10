@@ -408,15 +408,11 @@ class Company12(TradingCompany):
         for loading_slot, unloading_slot in self._ordered_slot_pairs(available_slots):
             if deadline is not None and monotonic() >= deadline:
                 break
-            feasible_insertion_schedule = self._attempt_placement(
-                vessel_schedule, cargo, loading_slot, unloading_slot
-            )
+            feasible_insertion_schedule = self._attempt_placement(vessel_schedule, cargo, loading_slot, unloading_slot)
             if feasible_insertion_schedule is None:
                 continue
             added_cost = (
-                self.calculate_schedule_cost(
-                    vessel, feasible_insertion_schedule, distance_cache
-                )
+                self.calculate_schedule_cost(vessel, feasible_insertion_schedule, distance_cache)
                 - base_cost
             )
             finish = self._finish_time(feasible_insertion_schedule)
@@ -502,17 +498,10 @@ class Company12(TradingCompany):
             return self.calculate_schedule_cost(vessel, schedule, distance_cache)
 
         def fleet_cost(plan):
-            return sum(
-                score_schedule(vessel, plan.get(vessel, existing_schedule))
-                for vessel, existing_schedule in existing_schedules.items()
-            )
+            return sum(score_schedule(vessel, plan.get(vessel, existing_schedule)) for vessel, existing_schedule in existing_schedules.items())
 
         def scheduled_deliveries(plan):
-            return Counter(
-                trade
-                for vessel, existing_schedule in existing_schedules.items()
-                for trade in plan.get(vessel, existing_schedule).get_scheduled_trades()
-            )
+            return Counter(trade for vessel, existing_schedule in existing_schedules.items() for trade in plan.get(vessel, existing_schedule).get_scheduled_trades())
 
         required_trade_counts = scheduled_deliveries({})
         required_trade_counts.update(won_trades)  # include every new award
@@ -522,10 +511,7 @@ class Company12(TradingCompany):
         for opening_rank in range(3):
             if monotonic() >= search_deadline:
                 break
-            candidate = self.build_profit_insertion_plan(
-                won_trades, existing_schedules, payments_by_trade, score_schedule,
-                search_deadline, opening_rank,
-            )
+            candidate = self.build_profit_insertion_plan(won_trades, existing_schedules, payments_by_trade, score_schedule, search_deadline, opening_rank,)
             if candidate is None or scheduled_deliveries(candidate) != required_trade_counts:
                 continue
 
@@ -611,17 +597,12 @@ class Company12(TradingCompany):
                     continue
 
                 # reserve capacity on the draft schedule before pricing the bid
-                vessel, draft_cost_before_idle_credit = self.select_best_vessel(
-                    trade, deadline=deadline
-                )
+                vessel, draft_cost_before_idle_credit = self.select_best_vessel(trade, deadline=deadline)
                 if vessel is None:
                     continue
 
                 # reuse the standalone vessel's idle credit and enforce the standalone cost floor
-                estimated_cost = max(
-                    alone_cost,
-                    draft_cost_before_idle_credit - standalone_vessel_idle_credit,
-                )
+                estimated_cost = max(alone_cost, draft_cost_before_idle_credit - standalone_vessel_idle_credit,)
 
                 bid_amount = self.calculate_bid(trade, estimated_cost)
                 if bid_amount is None:
