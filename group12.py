@@ -51,64 +51,60 @@ class Company12(TradingCompany):
     # DEVELOPER 1 — VESSEL SCHEDULING
     def select_best_vessel(self, trade, deadline=None):
         """
-        Compare available free vessels for a cargo in a single pass using
-        fuel-optimal insertion search.
+        1- Compare available free vessels for a cargo in a single pass using fuel-optimal insertion search
+            
+        2- Returns (best_vessel, cost), or (None, None) if no vessel can take the trade
 
-        Returns (best_vessel, cost), or (None, None) if no vessel can
-        take the trade.
-
-        - Skips vessels currently executing an active schedule/voyage to avoid
-          mid-journey schedule interruptions.
-        - Runs ONE fuel-optimal insertion search per eligible vessel.
-        - Reserves the chosen schedule in self.tentative_schedules so vessel
-          selection and auction bidding stay consistent.
+        3- excelude vessels which currently executing an active schedule or with active commitmentsto avoid
+                mid-journey schedule adjustments which spikes fuel consumption (the guard)
+    
+        4- Reserves the chosen schedule (draft) in self.tentative_schedules so later bids considere it. 
         """
+        # create tentative_schedules if not exists already 
         if not hasattr(self, "tentative_schedules"):
             self.tentative_schedules = {}
+        #create distances dictionary to cache distances between ports for easy access
         distance_cache = getattr(self, "auction_distance_cache", None)
         if distance_cache is None:
             distance_cache = {}
 
         best_vessel = None
         best_schedule = None
-        minimum_cost = float("inf")
-
+        minimum_cost = float("inf") # initialize with infinity number at the begining
+          # loop over the vessels in our fleet 
         for vessel in self.fleet:
+            #check to avoid exceeding the time limit
             if deadline is not None and monotonic() >= deadline:
                 break
-
+            # use the busy vessels guard to avoid allocate trade to vessel already running
             if self._is_vessel_busy(vessel):
                 continue
-
+            # additional check for the cargo type if fit for the current vessel (skip if not and avoid crash)
             try:
                 if trade.cargo_type not in vessel.loadable_cargo_types():
                     continue
             except Exception:
                 pass
-
+            # fit the trade in the current vessel, caculate the cost and store it for checking
             try:
                 current_schedule = self.tentative_schedules.get(vessel, vessel.schedule)
-                candidate_schedule, added_cost = self.find_cheapest_trade_insertion(
-                    vessel, current_schedule, trade, distance_cache, deadline=deadline
-                )
-                if candidate_schedule is None:
+                proposed_schedule, added_cost = self.find_cheapest_trade_insertion(vessel, current_schedule, trade, distance_cache, deadline=deadline)
+                
+                if proposed_schedule is None:
                     continue
 
-                op_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
-                load_floor = vessel.get_cost(
-                    vessel.get_loading_consumption(op_time)
-                    + vessel.get_unloading_consumption(op_time)
-                )
-                cost = max(load_floor, float(added_cost))
-                if not math.isfinite(cost):
+                operation_time = vessel.get_loading_time(trade.cargo_type, trade.amount)
+                minimum_handling_cost = vessel.get_cost(vessel.get_loading_consumption(operation_time)+ vessel.get_unloading_consumption(operation_time))
+                final_cost = max(minimum_handling_cost, float(added_cost))
+                if not math.isfinite(final_cost):
                     continue
             except Exception:
                 continue
 
-            if cost < minimum_cost:
-                minimum_cost = cost
+            if final_cost < minimum_cost:
+                minimum_cost = final_cost
                 best_vessel = vessel
-                best_schedule = candidate_schedule
+                best_schedule = proposed_schedule
 
         if best_vessel is None:
             return None, None
