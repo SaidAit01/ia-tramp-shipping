@@ -48,7 +48,6 @@ class Company12(TradingCompany):
         except Exception:
             return False
 
-    # DEVELOPER 1 — VESSEL SCHEDULING
     def select_best_vessel(self, trade, deadline=None):
         """
         1- Compare available free vessels for a cargo in a single pass using fuel-optimal insertion search
@@ -113,7 +112,7 @@ class Company12(TradingCompany):
         return best_vessel, minimum_cost
 
     # Sprint 2 & 3 (full ballast accounting, OnJourney guard, fuel-to-currency conversion)
-    # DEVELOPER 2 — COST ESTIMATION & BIDDING
+  
     def calculate_schedule_cost(self, vessel, schedule, distance_cache=None):
         stops = schedule.get_simple_schedule()
 
@@ -249,7 +248,7 @@ class Company12(TradingCompany):
             return None
         return estimated_cost * getattr(self, "profit_factor", PROFIT_FACTOR)
 
-    # DEVELOPER 3 — CARGO INSERTION SEARCH
+
     def _collect_slots(self, original_route):
         """
         Ask MABLE where new stops can go in the current schedule. Return None if it
@@ -557,7 +556,7 @@ class Company12(TradingCompany):
         scored.sort(key=lambda item: (item[0], item[1]))
         return [trade for _, _, trade in scored]
 
-    # DEVELOPER 3 — BIDDING AND SCHEDULING INTEGRATION
+
     def build_bids_with_tentative_schedules(self, trades, deadline=None):
         """
         Look at trades in order of how well they fit the fleet's planned positions. For
@@ -635,23 +634,27 @@ class Company12(TradingCompany):
 
         return dict(sorted(outbound_volume.items(), key=lambda item: item[1], reverse=True))
 
-    # DEVELOPER 4 — MABLE INTEGRATION
 
     def __init__(self, fleet, name):
         super().__init__(fleet, name)
-        self.future_trades = []
-        self.next_auction_time = None
-        self.future_opportunity_scores = {}
-        self.auction_history = []
-        self.my_last_bids = {}
-        self.market_records = []
-        self.tentative_schedules = {}
-        self.planned_vessel = {}
-        self.bid_order = {}
-        self.auction_distance_cache = {}
-        self.my_last_costs = {}
-        # For evaluation/report: one record per won trade
-        # (estimated cost, our bid, payment) and any won trade we failed to schedule.
+
+        # Next auction (set in pre_inform).
+        self.future_trades = []              # trades announced for the next auction
+        self.next_auction_time = None        # when that auction happens
+        self.future_opportunity_scores = {}  # how useful each future trade is to us
+
+        # Market history (set in receive).
+        self.auction_history = []            # raw auction ledgers
+        self.market_records = []             # one flat record per trade, for bid analysis
+
+        # Current auction, keyed by trade (reset every round).
+        self.my_last_bids = {}               # our bid
+        self.my_last_costs = {}              # our estimated cost
+        self.planned_vessel = {}             # vessel we planned to use
+        self.bid_order = {}                  # order in which we bid
+        self.tentative_schedules = {}        # draft schedules reserved while bidding
+        self.auction_distance_cache = {}     # distances already computed
+
         self.won_log = []
         self.unscheduled_log = []
 
@@ -661,6 +664,7 @@ class Company12(TradingCompany):
         """
         if not hasattr(self, "market_records"):
             self.market_records = []
+        # Copy our bids from this round so later changes don't affect it.
         our_bids = dict(getattr(self, "my_last_bids", {}) or {})
         our_name = getattr(self, "name", None)
 
@@ -668,16 +672,19 @@ class Company12(TradingCompany):
             return getattr(port, "name", str(port))
 
         new_records = []
-        seen_keys = set()
+        seen_keys = set()  # trades that appear in the ledger
 
+        # Ledger: company name -> contracts that company won.
         for company_name, contracts in dict(auction_ledger).items():
             for contract in contracts or ():
                 try:
                     trade = contract.trade
                     key = self.trade_key(trade)
                     payment = float(contract.payment)
-                    our_bid = our_bids.get(key)
+                    our_bid = our_bids.get(key)  # None if we didn't bid
 
+                    # How far our bid was from the winning payment
+                    # (gap > 0 or ratio > 1: we bid higher than the winner).
                     bid_gap = bid_ratio = None
                     if our_bid is not None:
                         bid_gap = our_bid - payment
@@ -700,8 +707,9 @@ class Company12(TradingCompany):
                     })
                     seen_keys.add(key)
                 except Exception:
-                    pass
+                    pass  # skip a bad contract, keep the rest
 
+        # Trades we bid on that nobody won: record them with no winner.
         for key, our_bid in our_bids.items():
             if key in seen_keys:
                 continue
@@ -721,6 +729,7 @@ class Company12(TradingCompany):
                 "bid_ratio": None,
             })
 
+        # Add this round to the full market history.
         self.market_records.extend(new_records)
         return new_records
 
@@ -729,6 +738,8 @@ class Company12(TradingCompany):
         """
         Stable, hashable key for matching a trade between inform() and receive().
         """
+        # Use port names, not port objects, so the key stays the same
+        # even if MABLE passes a different copy of the port.
         def port_name(port):
             return getattr(port, "name", str(port))
 
@@ -737,8 +748,8 @@ class Company12(TradingCompany):
             port_name(trade.origin_port),
             port_name(trade.destination_port),
             trade.cargo_type,
-            round(float(trade.amount), 6),
-            tuple(time_window) if time_window is not None else None,
+            round(float(trade.amount), 6),  # rounded so tiny float differences still match
+            tuple(time_window) if time_window is not None else None,  # tuple: lists can't be dict keys
         )
 
     def pre_inform(self, trades, time):
@@ -748,10 +759,12 @@ class Company12(TradingCompany):
         Integrate future-planning functionality.
         Never raises: a failure here only loses the future scores.
         """
+        # Remember the upcoming trades so current bids can plan around them.
         self.future_trades = trades
         self.next_auction_time = time
 
         try:
+            # Score how well each future trade fits our fleet.
             self.future_opportunity_scores = self.evaluate_future_trades(trades)
         except Exception:
             self.future_opportunity_scores = {}
@@ -760,6 +773,7 @@ class Company12(TradingCompany):
         """
         Receive the current auction's cargoes and return bids within the time budget.
         """
+        # Stop searching once the time budget runs out, so we never time out.
         deadline = monotonic() + INFORM_TIME_BUDGET
         return self.build_bids_with_tentative_schedules(trades, deadline=deadline)
 
@@ -775,6 +789,7 @@ class Company12(TradingCompany):
         """
         deadline = monotonic() + RECEIVE_TIME_BUDGET
 
+        # Save the auction results for bid analysis (optional: never stops scheduling).
         try:
             if auction_ledger is not None:
                 self.auction_history.append(auction_ledger)
@@ -782,6 +797,7 @@ class Company12(TradingCompany):
         except Exception:
             pass
 
+        # Trades we won this round; nothing to schedule if there are none.
         try:
             won_trades = [contract.trade for contract in contracts]
         except Exception:
@@ -790,6 +806,7 @@ class Company12(TradingCompany):
         if not won_trades:
             return
 
+        # Log each win with our cost estimate and bid, for the report.
         for contract in contracts:
             try:
                 key = self.trade_key(contract.trade)
@@ -844,11 +861,7 @@ class Company12(TradingCompany):
                     self.unscheduled_log.append(self.trade_key(trade))
         except Exception:
             pass
-
-    # ----------------------------------------------
-    # receive() helpers
-    # ----------------------------------------------
-
+        
     def _assign_won_trades(self, won_trades, deadline):
         """
         Assign each won trade to a vessel in the same reservation order used in
@@ -863,6 +876,8 @@ class Company12(TradingCompany):
         if distance_cache is None:
             distance_cache = {}
 
+        # Sort key: bid order from inform(); trades without one go last,
+        # ties keep their original position.
         def _order_key(item):
             idx, tr = item
             try:
@@ -873,11 +888,13 @@ class Company12(TradingCompany):
         ordered_won_trades = [tr for _, tr in sorted(enumerate(won_trades), key=_order_key)]
 
         for trade in ordered_won_trades:
-
+            # Vessel we planned for this trade at bid time, if any.
             try:
                 planned = planned_vessels.get(self.trade_key(trade))
             except Exception:
                 planned = None
+
+            # Try order: planned vessel, then free vessels, then busy ones.
             free_vessels = [v for v in self.fleet if not self._is_vessel_busy(v)]
             busy_vessels = [v for v in self.fleet if self._is_vessel_busy(v)]
             vessel_order = free_vessels + busy_vessels
@@ -887,37 +904,56 @@ class Company12(TradingCompany):
 
             for vessel in vessel_order:
                 try:
+                    # Build on this round's plan for the vessel, if it has one.
                     current_schedule = proposed_schedules.get(vessel, vessel.schedule)
 
                     if monotonic() < deadline:
+                        # Fast search first, then the full search if it fails.
                         new_schedule, _ = self.find_cheapest_trade_insertion(
                             vessel, current_schedule, trade, distance_cache, deadline=deadline
                         )
                         if new_schedule is None and monotonic() < deadline:
                             new_schedule = self.find_best_trade_insertion(current_schedule, trade)
                     else:
+                        # Out of time: just add the trade to the end.
                         new_schedule = self._append_as_fallback(current_schedule, trade)
                 except Exception:
-                    continue
+                    continue  # error on this vessel: try the next one
 
+                # First vessel that fits gets the trade.
                 if new_schedule is not None:
                     proposed_schedules[vessel] = new_schedule
                     break
 
         return proposed_schedules
-
+    
+    
     def _mable_first_fit(self, won_trades):
-        """Last-resort plan from MABLE's built-in propose_schedules."""
+        """Fallback plan used when _assign_won_trades fails or finds nothing.
+
+        MABLE's propose_schedules adds each trade to the end of the first
+        vessel that can carry it. Returns vessel -> Schedule, or {} on error.
+        """
         try:
             return self.propose_schedules(won_trades).schedules
         except Exception:
-            return {}
+            return {}  # empty plan: nothing to apply, but no crash
 
     def _safe_apply_schedules(self, schedules):
-        """Call apply_schedules without ever raising."""
+        """Call apply_schedules without ever raising.
+
+        apply_schedules is MABLE's method that commits the new schedules  to our fleet. If an error escaped
+        from it, the company would crash in the middle of the auction
+        round. So this wrapper catches any exception and lets
+        receive carry on.
+
+        Returns True if the call finished, or False if it raised.
+        """
         try:
+            # Hand the schedules to MABLE so the vessels will follow them.
             self.apply_schedules(schedules)
             return True
         except Exception:
+            # Swallow the error on purpose: a failed apply must not stop the agent.
             return False
             
